@@ -1,67 +1,214 @@
-# 🎟️ EventQR - Hệ thống Quản lý và Check-in Sự kiện bằng Mã QR
+<h1 align="center">Hệ Thống Bán Vé & Quét Mã QR Check-in Sự Kiện 🎟️</h1>
 
-Chào mừng bạn đến với **EventQR**! Đây là dự án quản lý sự kiện và check-in vé bằng QR Code toàn diện bao gồm cả Backend (Máy chủ) và Frontend (App di động). 
+<p align="center">
+  Một nền tảng quản lý sự kiện và soát vé số hóa toàn diện, chuyên nghiệp được xây dựng bằng <strong>Flutter (Mobile App)</strong> và <strong>Java (Spring Boot 3)</strong>, kết hợp cơ sở dữ liệu <strong>MySQL</strong>. Hệ thống hỗ trợ vòng đời sự kiện từ khâu mở bán vé, cấp phát mã QR định danh duy nhất đến quy trình soát vé thời gian thực bằng camera chống gian lận.
+</p>
 
-Dự án này đã được thiết lập theo chuẩn **"Clone and Play"** (Tải về là chạy). Bạn không cần phải tạo cơ sở dữ liệu hay tạo tài khoản thủ công, hệ thống sẽ tự động cấu hình mọi thứ!
+<p align="center">
+  <img src="https://img.shields.io/badge/Flutter-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter" />
+  <img src="https://img.shields.io/badge/Dart-0175C2?style=for-the-badge&logo=dart&logoColor=white" alt="Dart" />
+  <img src="https://img.shields.io/badge/Java_17-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 17" />
+  <img src="https://img.shields.io/badge/Spring_Boot_3-6DB33F?style=for-the-badge&logo=spring&logoColor=white" alt="Spring Boot 3" />
+  <img src="https://img.shields.io/badge/MySQL-4479A1?style=for-the-badge&logo=mysql&logoColor=white" alt="MySQL" />
+  <img src="https://img.shields.io/badge/JWT-black?style=for-the-badge&logo=JSON%20web%20tokens" alt="JWT" />
+  <img src="https://img.shields.io/badge/Swagger_OpenAPI-85EA2D?style=for-the-badge&logo=swagger&logoColor=black" alt="Swagger" />
+</p>
 
 ---
 
-## 🛠️ Yêu cầu môi trường (Prerequisites)
-Để chạy dự án này trên máy, bạn cần cài đặt:
-1. **Java 17** trở lên.
-2. **MySQL** (phiên bản 8.0+).
-3. **Flutter SDK** (phiên bản 3.x).
+## 🌟 Kịch Bản & Chức Năng Nổi Bật
+
+Hệ thống được thiết kế theo mô hình **End-to-End Event Management**, phục vụ trọn vẹn 3 đối tượng người dùng với các tính năng cốt lõi sau:
+
+1. **Khám Phá & Chi Tiết Sự Kiện (Events Explorer)**
+   - **Mô tả:** Nơi người tham gia lướt xem các sự kiện âm nhạc, hội thảo, thể thao sắp diễn ra.
+   - **Tính năng:** Hiển thị danh sách sự kiện trực quan kèm ảnh bìa (banner/thumbnail), thời gian, địa điểm tổ chức, giá vé và số lượng vé còn lại theo thời gian thực. Hỗ trợ tìm kiếm, phân trang và xem chi tiết lịch trình.
+
+2. **Đặt Vé & Cấp Mã QR Tức Thì (Ticket Booking & Dynamic QR)**
+   - **Mô tả:** Trải nghiệm đặt vé một chạm nhanh chóng và minh bạch.
+   - **Tính năng:** Người dùng chọn sự kiện và số lượng vé muốn đăng ký. Hệ thống tự động kiểm tra số lượng vé còn lại trong kho, tạo đơn đặt vé (Booking) và tự động sinh mã vé duy nhất (**Unique Ticket Code**) kèm chuỗi mã hóa QR bảo mật cho từng vé.
+
+3. **Ví Vé Điện Tử (My Tickets Wallet)**
+   - **Mô tả:** Lưu trữ toàn bộ vé đã mua của người dùng ngay trên ứng dụng di động.
+   - **Tính năng:** Xem danh sách vé đã mua phân loại theo trạng thái (**VALID** - Còn hiệu lực, **USED** - Đã check-in, **CANCELLED** - Đã hủy). Mỗi vé tích hợp sẵn mã QR độ nét cao sẵn sàng đưa cho Ban tổ chức quét tại cửa kiểm soát.
+
+4. **Quét Mã QR Soát Vé Thời Gian Thực (Organizer QR Scanner)**
+   - **Mô tả:** Dành riêng cho Ban tổ chức sự kiện tại cổng vào (Check-in Gate).
+   - **Tính năng:** Tích hợp trực tiếp Camera di động để quét mã QR siêu tốc. Hiển thị thông tin người sở hữu vé, loại vé và sự kiện trước khi xác nhận.
+
+5. **Cơ Chế Chống Gian Lận & Quét Trùng Lặp (Double Check-in Prevention) 🛡️**
+   - **Mô tả:** Ngăn chặn tuyệt đối việc chia sẻ ảnh chụp màn hình mã QR hoặc dùng 1 vé cho nhiều người vào cửa.
+   - **Tính năng:** Khi quét mã thành công, trạng thái vé ngay lập tức chuyển từ `VALID` sang `USED`. Nếu mã QR này được quét lại lần thứ 2, hệ thống lập tức hiển thị cảnh báo **ĐỎ: "VÉ ĐÃ ĐƯỢC SỬ DỤNG"** kèm thông tin thời gian và nhân viên đã check-in trước đó.
+
+6. **Lịch Sử & Nhật Ký Soát Vé (Check-in Audit Log)**
+   - **Mô tả:** Minh bạch dữ liệu vào cổng cho Ban tổ chức và Quản trị viên.
+   - **Tính năng:** Ghi nhận nhật ký từng lượt quét: Mã vé, người quét, thời điểm check-in (chính xác đến từng giây), trạng thái thành công/thất bại và ghi chú tại cổng.
+
+7. **Phân Quyền Hệ Thống Đa Tầng (Role-Based Access Control - RBAC)**
+   - **Mô tả:** Quản lý truy cập chặt chẽ với 3 vai trò độc lập:
+     - **ADMIN:** Quản lý toàn bộ hệ thống, phân quyền Ban tổ chức (Organizer), giám sát danh sách sự kiện và người dùng.
+     - **ORGANIZER:** Quản lý sự kiện phụ trách, sử dụng máy quét QR tại cổng, theo dõi danh sách người tham dự (Attendees).
+     - **USER:** Đăng ký tài khoản, mua vé, quản lý ví vé cá nhân.
+
+8. **Tự Động Khởi Tạo Dữ Liệu (Data Seeder - "Clone & Play")**
+   - Khi khởi động lần đầu, hệ thống tự động phát hiện và sinh sẵn tài khoản Quản trị viên mặc định (`admin@gmail.com` / `admin123`) giúp bạn trải nghiệm ngay mà không cần cấu hình thủ công.
 
 ---
 
-## 🚀 Hướng dẫn khởi chạy (Dành cho người mới tải Code)
+## 🛠 Công Nghệ Sử Dụng
 
-### PHẦN 1: KHỞI ĐỘNG MÁY CHỦ (BACKEND - SPRING BOOT)
+### Frontend (Mobile App)
+- **Nền tảng**: Flutter (SDK 3.x) & Ngôn ngữ Dart
+- **Điều hướng (Routing)**: Navigator & Custom App Router
+- **Xử lý Camera & Quét mã**: `mobile_scanner`
+- **Lưu trữ bảo mật**: Token Storage (Lưu trữ JWT an toàn trên thiết bị)
+- **Giao tiếp mạng**: HTTP Client chuẩn hóa với cấu trúc Repository Pattern
+- **Thiết kế giao diện**: Material 3 Design, Theme tùy biến sang trọng
 
-1. **Bật MySQL trên máy bạn lên.** Hãy chắc chắn rằng máy chủ MySQL của bạn đang hoạt động ở cổng `3306`.
-2. Mở file cấu hình tại: `backend/src/main/resources/application.properties`.
-3. Tìm đến dòng `spring.datasource.password` và thay thế nó bằng **mật khẩu MySQL của máy bạn**.
-   - *Ví dụ: Nếu mật khẩu MySQL máy bạn là `123456`, hãy sửa thành: `spring.datasource.password=123456`*
-4. **Không cần tạo Database!** Chức năng `createDatabaseIfNotExist=true` đã được kích hoạt. Bạn chỉ cần bấm Run (hoặc chạy lệnh `mvn spring-boot:run` trong thư mục `backend`).
-5. **Đợi Máy chủ khởi động.** Khi hệ thống chạy thành công, nó sẽ tự động xây dựng các bảng dữ liệu và bơm sẵn một tài khoản Quản trị viên. Trên màn hình Terminal của Backend sẽ in ra dòng chữ:
-   ```text
-   ====== ĐÃ TẠO TÀI KHOẢN ADMIN MẶC ĐỊNH ======
-   Email: admin@gmail.com
-   Mật khẩu: admin123
-   =============================================
+### Backend (RESTful API)
+- **Nền tảng**: Java (JDK 17+)
+- **Framework**: Spring Boot 3.2.4
+- **Truy xuất dữ liệu**: Spring Data JPA & Hibernate ORM
+- **Cơ sở dữ liệu**: MySQL (phiên bản 8.0+)
+- **Bảo mật & Phân quyền**: Spring Security, JSON Web Tokens (JJWT 0.12.5), Mã hóa mật khẩu BCrypt
+- **Quản lý Uploads**: Spring Multipart File Storage (hỗ trợ upload ảnh bìa sự kiện và avatar)
+- **Tài liệu API**: SpringDoc OpenAPI / Swagger UI (OpenAPI 3)
+- **Tiện ích**: Project Lombok, Bean Validation
+
+---
+
+## 🚀 Hướng Dẫn Cài Đặt & Chạy Test
+
+Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ hệ sinh thái EventQR trên máy tính của bạn.
+
+### Yêu Cầu Hệ Thống (Prerequisites)
+- [Java Development Kit (JDK 17 trở lên)](https://adoptium.net/).
+- [MySQL Server (8.0+)](https://dev.mysql.com/downloads/installer/).
+- [Flutter SDK (3.x)](https://docs.flutter.dev/get-started/install).
+- [Android Studio](https://developer.android.com/studio) hoặc [VS Code](https://code.visualstudio.com/) có cài sẵn Flutter Extension.
+
+---
+
+### Bước 1: Khởi động Backend (Spring Boot & MySQL)
+
+1. **Khởi động dịch vụ MySQL:** Đảm bảo MySQL đang chạy tại cổng mặc định `3306`.
+2. **Cấu hình mật khẩu Database:**
+   - Mở file: `backend/src/main/resources/application.properties`.
+   - Cập nhật dòng `spring.datasource.password` bằng mật khẩu MySQL trên máy của bạn (Ví dụ: `root`, `123456`,...).
+   - *Lưu ý: Không cần tạo trước cơ sở dữ liệu! Hệ thống đã bật cờ `createDatabaseIfNotExist=true` để tự động tạo database `event_ticket_db`.*
+3. **Chạy Server:**
+   Mở Terminal tại thư mục `backend` và chạy lệnh:
+   ```bash
+   # Trên Windows:
+   mvn spring-boot:run
+
+   # Hoặc dùng Maven Wrapper (nếu có):
+   .\mvnw.cmd spring-boot:run
+   ```
+4. **Kiểm tra khởi động:**
+   - Server Backend sẽ chạy tại cổng: `http://localhost:8080`.
+   - Trên Terminal xuất hiện thông báo tạo tài khoản Admin mặc định:
+     ```text
+     ====== ĐÃ TẠO TÀI KHOẢN ADMIN MẶC ĐỊNH ======
+     Email: admin@gmail.com
+     Mật khẩu: admin123
+     =============================================
+     ```
+   - Truy cập giao diện thử nghiệm API Swagger UI tại: `http://localhost:8080/swagger-ui/index.html`.
+
+---
+
+### Bước 2: Khởi động Frontend (Flutter Mobile App)
+
+1. Mở một cửa sổ Terminal mới, di chuyển vào thư mục `event_ticket_app`:
+   ```bash
+   cd event_ticket_app
    ```
 
----
-
-### PHẦN 2: KHỞI ĐỘNG ỨNG DỤNG (FRONTEND - FLUTTER)
-
-1. Mở thư mục `event_ticket_app` bằng Android Studio hoặc VS Code.
-2. Mở Terminal và chạy lệnh:
+2. Tải toàn bộ các gói thư viện phụ thuộc:
    ```bash
    flutter pub get
    ```
-3. Chạy Ứng dụng trên máy ảo (Emulator) hoặc điện thoại thật.
-4. Tại màn hình Đăng nhập của App, hãy sử dụng tài khoản Admin vừa được tạo tự động để bắt đầu sử dụng:
-   - **Tài khoản:** `admin@gmail.com`
-   - **Mật khẩu:** `admin123`
+
+3. **Cấu hình địa chỉ IP máy chủ:**
+   - File cấu hình mạng nằm tại: `event_ticket_app/lib/core/config/app_config.dart`.
+   - **Chạy trên Máy ảo Android (Android Emulator):** Giữ nguyên mặc định `http://10.0.2.2:8080` (đây là IP ánh xạ localhost của máy ảo).
+   - **Chạy trên Thiết bị thật (Cắm dây USB / Wi-Fi):** Đổi `baseUrl` thành IP mạng LAN máy tính của bạn (Dùng lệnh `ipconfig` trên Windows để lấy IP, ví dụ: `http://192.168.1.15:8080`).
+
+4. **Khởi chạy ứng dụng:**
+   ```bash
+   flutter run
+   ```
 
 ---
 
-## 📱 Cấu trúc Phân quyền (Roles)
+### 🧪 Kịch Bản Kiểm Thử (Test Scenario Chi Tiết)
 
-Hệ thống cung cấp 3 vai trò:
-1. **ADMIN (Quản trị viên):** 
-   - Có toàn quyền hệ thống. 
-   - Quản lý toàn bộ Danh sách Sự kiện, Người dùng, và Lịch sử Check-in.
-   - Trách nhiệm: Tạo ra các tài khoản ORGANIZER (Ban Tổ Chức) và giao cho họ.
-2. **ORGANIZER (Ban Tổ Chức):**
-   - Đăng nhập vào hệ thống để tổ chức sự kiện.
-   - Sở hữu màn hình Quét mã QR riêng biệt và tiến hành xác thực bằng Camera chụp ảnh.
-3. **USER (Khán giả/Người dùng):**
-   - Tạo tài khoản, cập nhật hồ sơ cá nhân.
-   - Lướt xem các sự kiện đang mở và đăng ký (mua vé).
-   - Truy cập mã QR cá nhân để xuất trình tại cổng sự kiện.
+Để kiểm chứng toàn bộ luồng nghiệp vụ của hệ thống, bạn hãy thực hiện theo 6 bước sau:
+
+1. **Đăng nhập quyền Admin**: 
+   - Đăng nhập bằng tài khoản: `admin@gmail.com` / `admin123`.
+   - Vào mục **Admin Dashboard**: Xem danh sách người dùng, tạo mới một tài khoản với vai trò **ORGANIZER** (Ban tổ chức).
+2. **Đăng ký tài khoản Khách hàng (User)**:
+   - Đăng xuất tài khoản Admin, chọn "Đăng ký" tài khoản mới (Ví dụ: `user1@gmail.com` / `123456`).
+   - Vào tab **Hồ sơ (Profile)** để cập nhật thông tin cá nhân.
+3. **Lướt xem sự kiện & Đặt vé (Booking)**:
+   - Tại trang chủ **Events**, chọn một sự kiện bất kỳ (Ví dụ: Đêm nhạc Rock, Workshop Công nghệ).
+   - Bấm nút **Đặt vé ngay**.
+   - Chuyển sang tab **Vé của tôi (My Tickets)**: Bạn sẽ thấy vé vừa mua xuất hiện kèm một **Mã QR** định danh duy nhất.
+4. **Kiểm thử Quét mã QR vào cổng (Check-in)**:
+   - Đăng xuất và đăng nhập bằng tài khoản **ORGANIZER** đã tạo ở Bước 1.
+   - Bấm vào biểu tượng **Máy quét QR (Scanner)** để kích hoạt Camera.
+   - Hướng camera vào mã QR trên máy của Khách hàng: Màn hình lập tức hiển thị thông tin vé hợp lệ (Màu xanh lá) -> Bấm **Xác nhận Check-in**.
+5. **Kiểm thử Chống gian lận (Double Check-in Test)**:
+   - Dùng camera quét lại **chính mã QR vừa check-in xong**.
+   - Màn hình lập tức báo lỗi cảnh báo **Màu đỏ: "VÉ ĐÃ SỬ DỤNG"** kèm mốc thời gian đã vào cửa trước đó.
+6. **Xem lịch sử soát vé**:
+   - Vào tab **Lịch sử (History)** của Organizer để xem toàn bộ danh sách khách tham dự đã check-in thành công.
 
 ---
 
-Chúc bạn có trải nghiệm tuyệt vời với **EventQR**! Nếu gặp bất kỳ lỗi gì, hãy kiểm tra lại kết nối MySQL của bạn.
+## 📂 Cấu Trúc Thư Mục Dự Án
+
+```
+EventQR/
+├── backend/                                   # Mã nguồn máy chủ Spring Boot (Java 17)
+│   ├── src/main/java/com/eventqr/backend/
+│   │   ├── component/                         # Bộ tạo dữ liệu tự động (DataSeeder)
+│   │   ├── config/                            # Cấu hình CORS, OpenAPI/Swagger, Web MVC
+│   │   ├── controller/                        # REST Controllers (Auth, Event, Booking, CheckIn, Ticket...)
+│   │   ├── dto/                               # Data Transfer Objects (Request/Response)
+│   │   ├── entity/                            # Các thực thể cơ sở dữ liệu (User, Event, Ticket, CheckIn...)
+│   │   │   └── enums/                         # Enum định danh: Role, BookingStatus, TicketStatus, EventStatus
+│   │   ├── exception/                         # Xử lý lỗi toàn cục (GlobalExceptionHandler, ErrorCode)
+│   │   ├── repository/                        # Spring Data JPA Repositories tương tác với MySQL
+│   │   ├── security/                          # Cấu hình Spring Security, JWT Filter, Custom UserDetails
+│   │   └── service/                           # Xử lý nghiệp vụ chính (Business Logic)
+│   ├── src/main/resources/
+│   │   └── application.properties             # Cấu hình kết nối MySQL, JWT Secret, File Upload
+│   └── pom.xml                                # Quản lý các thư viện Maven
+│
+├── event_ticket_app/                          # Mã nguồn ứng dụng di động Flutter
+│   ├── lib/
+│   │   ├── core/                              # Thành phần dùng chung (Network, Theme, Router, Storage)
+│   │   │   ├── config/                        # Cấu hình Base URL API (app_config.dart)
+│   │   │   ├── network/                       # API Client xử lý HTTP & Token
+│   │   │   └── theme/                         # Màu sắc, font chữ, giao diện
+│   │   ├── features/                          # Kiến trúc phân chia theo tính năng (Feature-first)
+│   │   │   ├── admin/                         # Màn hình & logic quản trị viên
+│   │   │   ├── auth/                          # Đăng nhập, đăng ký, hồ sơ
+│   │   │   ├── events/                        # Danh sách & chi tiết sự kiện
+│   │   │   ├── booking/                       # Luồng đặt vé
+│   │   │   ├── tickets/                       # Ví vé cá nhân & hiển thị mã QR
+│   │   │   └── organizer/                     # Màn hình quét mã QR & lịch sử soát vé
+│   │   └── main.dart                          # Điểm khởi chạy của ứng dụng Flutter
+│   └── pubspec.yaml                           # Quản lý thư viện phụ thuộc của Flutter
+│
+└── README.md                                  # Tài liệu hướng dẫn dự án
+```
+
+---
+
+<p align="center">
+  Được phát triển với niềm đam mê dành cho công nghệ và trải nghiệm sự kiện hiện đại. 🚀
+</p>
