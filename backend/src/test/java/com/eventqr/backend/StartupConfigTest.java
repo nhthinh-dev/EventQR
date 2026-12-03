@@ -253,6 +253,27 @@ class StartupConfigTest {
     }
 
     @Test
+    void prodProfileEnforcesChecksEvenWhenFlagsAreRelaxed() {
+        // prod + secrets dùng chung lỡ đặt forbid-default-password=false / require-bootstrap=false
+        UserRepository repo = mock(UserRepository.class);
+        User legacy = admin(1L, "admin@gmail.com", ENCODER.encode("admin123"), true);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(legacy));
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(legacy));
+        DataSeeder relaxedProd = seeder(repo, ENCODER, "", "admin123", false, false, false);
+        ReflectionTestUtils.setField(relaxedProd, "prodProfileActive", true);
+        assertThatThrownBy(relaxedProd::run).isInstanceOf(IllegalStateException.class);
+
+        UserRepository empty = mock(UserRepository.class);
+        when(empty.findByEmail(any())).thenReturn(Optional.empty());
+        when(empty.existsByRole(Role.ADMIN)).thenReturn(false);
+        DataSeeder relaxedProdEmpty = seeder(empty, ENCODER, "", "admin123", false, false, false);
+        ReflectionTestUtils.setField(relaxedProdEmpty, "prodProfileActive", true);
+        assertThatThrownBy(relaxedProdEmpty::run).isInstanceOf(IllegalStateException.class);
+        verify(empty, never()).save(any());
+    }
+
+    @Test
     void bootstrapPasswordOverBcryptLimitIsRejected() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail(any())).thenReturn(Optional.empty());

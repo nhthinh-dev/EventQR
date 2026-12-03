@@ -62,13 +62,28 @@ public class DataSeeder implements SmartInitializingSingleton {
     @Value("${app.admin.forbid-default-password:true}")
     private boolean forbidDefaultPassword;
 
+    /**
+     * Profile prod đang bật? Khi đó hai chốt chặn bên dưới LUÔN bật, bất kể thuộc tính nào (secrets.properties
+     * dùng chung, biến môi trường…) cố đặt chúng về false – cờ nới lỏng chỉ có tác dụng ngoài prod.
+     */
+    @Value("#{environment.matchesProfiles('prod')}")
+    private boolean prodProfileActive;
+
+    private boolean forbidDefault() {
+        return forbidDefaultPassword || prodProfileActive;
+    }
+
+    private boolean requireExplicitBootstrap() {
+        return requireBootstrap || prodProfileActive;
+    }
+
     @Override
     public void afterSingletonsInstantiated() {
         run();
     }
 
     public void run() {
-        if (forbidDefaultPassword && LEGACY_DEFAULT_PASSWORD.equals(initialPassword)) {
+        if (forbidDefault() && LEGACY_DEFAULT_PASSWORD.equals(initialPassword)) {
             throw new IllegalStateException("ADMIN_INITIAL_PASSWORD không được là mật khẩu demo mặc định.");
         }
 
@@ -85,7 +100,7 @@ public class DataSeeder implements SmartInitializingSingleton {
             }
         }
 
-        if (forbidDefaultPassword) {
+        if (forbidDefault()) {
             assertNoAdminUsesDemoPassword();
         }
     }
@@ -141,9 +156,9 @@ public class DataSeeder implements SmartInitializingSingleton {
         // Mật khẩu demo dự phòng CHỈ dùng khi không bắt buộc bootstrap tường minh (dev). Ở prod
         // (require-bootstrap=true) giá trị này bị bỏ qua dù có lọt vào secrets.properties dùng chung.
         String password = StringUtils.hasText(initialPassword) ? initialPassword
-                : (requireBootstrap ? null : defaultBootstrapPassword);
+                : (requireExplicitBootstrap() ? null : defaultBootstrapPassword);
         if (!StringUtils.hasText(password)) {
-            if (requireBootstrap) {
+            if (requireExplicitBootstrap()) {
                 throw new IllegalStateException("CSDL chưa có tài khoản ADMIN. Đặt ADMIN_INITIAL_PASSWORD "
                         + "(và tùy chọn ADMIN_EMAIL) cho lần khởi động đầu tiên.");
             }
@@ -153,7 +168,7 @@ public class DataSeeder implements SmartInitializingSingleton {
         // Kiểm tra email + mật khẩu hiệu lực TRƯỚC khi ghi DB: lỗi cấu hình không được để lại một tài khoản
         // không dùng được (bootstrap sẽ không chạy lại vì existsByRole(ADMIN) đã đúng).
         assertUsableAdminEmail();
-        if (forbidDefaultPassword && LEGACY_DEFAULT_PASSWORD.equals(password)) {
+        if (forbidDefault() && LEGACY_DEFAULT_PASSWORD.equals(password)) {
             throw new IllegalStateException("Không được tạo ADMIN với mật khẩu demo mặc định ở môi trường này.");
         }
         assertWithinBcryptLimit(password);

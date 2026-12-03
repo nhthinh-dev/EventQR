@@ -128,7 +128,10 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
      ```powershell
      # PowerShell (dùng --result-file thay cho ">" để không bị đổi mã hóa file; thư mục $HOME trên Windows
      # mặc định chỉ chủ tài khoản truy cập được – nếu đổi nơi lưu, chọn thư mục riêng tư tương tự)
-     $BK = "$HOME\eventqr-backup-$(Get-Date -Format yyyyMMdd-HHmmss).sql"
+     # Tên duy nhất (thời gian + chuỗi ngẫu nhiên) và tạo file ĐỘC QUYỀN: nếu đã tồn tại thì New-Item báo lỗi,
+     # nên một lần chạy lỗi không bao giờ ghi đè bản sao lưu tốt trước đó (tương đương mktemp của bash)
+     $BK = Join-Path $HOME ("eventqr-backup-{0}-{1}.sql" -f (Get-Date -Format yyyyMMdd-HHmmss), [guid]::NewGuid().ToString('N').Substring(0, 8))
+     New-Item -ItemType File -Path $BK -ErrorAction Stop | Out-Null
      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>
      if ($LASTEXITCODE -eq 0 -and (Test-Path $BK) -and (Get-Item $BK).Length -gt 0) {
        mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
