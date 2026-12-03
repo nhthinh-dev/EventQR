@@ -758,11 +758,23 @@ public class LoginAttemptService {
     private static final Duration WINDOW = Duration.ofMinutes(15);
     private final Map<String, Deque<Instant>> failures = new ConcurrentHashMap<>();
 
-    public boolean isBlocked(String email, String ip) {
-        return count("A:" + email + "|" + ip) >= MAX_PER_ACCOUNT_IP || count("I:" + ip) >= MAX_PER_IP;
+    /**
+     * ĐẶT CHỖ nguyên tử một lần thử TRƯỚC khi chạy BCrypt: kiểm tra hạn mức và ghi nhận trong cùng một khóa,
+     * nên N request song song cùng email+IP không thể cùng lọt qua bước kiểm tra. false → trả 429.
+     * Lần thử sai không cần ghi thêm gì: suất đã đặt chỗ chính là lần sai đó.
+     */
+    public synchronized boolean tryAcquire(String email, String ip) {
+        String a = "A:" + email + "|" + ip, i = "I:" + ip;
+        if (count(a) >= MAX_PER_ACCOUNT_IP || count(i) >= MAX_PER_IP) return false;
+        add(a); add(i);
+        return true;
     }
-    public void onFailure(String email, String ip) { add("A:" + email + "|" + ip); add("I:" + ip); }
-    public void onSuccess(String email, String ip) { failures.remove("A:" + email + "|" + ip); }
+    /** Đăng nhập đúng: xóa bộ đếm của cặp email+IP và hoàn lại suất vừa đặt cho IP. */
+    public synchronized void onSuccess(String email, String ip) {
+        failures.remove("A:" + email + "|" + ip);
+        Deque<Instant> q = failures.get("I:" + ip);
+        if (q != null) q.pollLast();
+    }
 
     private void add(String k) { failures.computeIfAbsent(k, x -> new ConcurrentLinkedDeque<>()).addLast(Instant.now()); }
     private int count(String k) {
@@ -786,24 +798,25 @@ Thêm `@EnableScheduling` vào `EventQrApplication`. Khóa theo **cặp email+IP
 public AuthResponse login(LoginRequest req) {
     String email = req.getEmail().trim().toLowerCase();
     String ip = currentIp();
-    if (attempts.isBlocked(email, ip)) {
+    if (!attempts.tryAcquire(email, ip)) {                 // đặt chỗ nguyên tử TRƯỚC BCrypt
         audit.failure(AuditAction.LOGIN_RATE_LIMITED, null, email, "USER", null, "TOO_MANY_ATTEMPTS", null);
         throw new AppException(ErrorCode.TOO_MANY_ATTEMPTS);
     }
     try {
         Authentication auth = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(email, req.getPassword()));
-        User user = ((CustomUserDetails) auth.getPrincipal()).getUser();
+        CustomUserDetails principal = (CustomUserDetails) auth.getPrincipal();
+        User user = principal.getUser();
         if (Boolean.FALSE.equals(user.getIsActive())) {
             audit.failure(AuditAction.LOGIN_LOCKED, user, null, "USER", user.getId(), "ACCOUNT_LOCKED", null);
             throw new AppException(ErrorCode.ACCOUNT_LOCKED);
         }
         attempts.onSuccess(email, ip);
         audit.success(AuditAction.LOGIN_SUCCESS, user, "USER", user.getId(), null);
-        return AuthResponse.builder().token(jwtUtil.generateToken(user)).role(user.getRole())
+        return AuthResponse.builder().token(jwtUtil.generateToken(principal)).role(user.getRole())   // JwtUtil nhận CustomUserDetails
                 .userId(user.getId()).name(user.getName()).email(user.getEmail()).build();
     } catch (AuthenticationException e) {
-        attempts.onFailure(email, ip);
+        // không cần ghi thêm: suất đã đặt chỗ ở tryAcquire chính là lần sai này
         audit.failure(AuditAction.LOGIN_FAILED, null, email, "USER", null, "INVALID_CREDENTIALS", null);
         throw new AppException(ErrorCode.INVALID_CREDENTIALS);
     }
@@ -823,6 +836,7 @@ public AuthResponse login(LoginRequest req) {
 - Đăng xuất xong dùng lại token cũ → 401.
 - Admin khóa user đang đăng nhập → request kế tiếp của user đó trả 401.
 - Sai mật khẩu 6 lần → 429.
+- 10 request sai mật khẩu **song song** cùng email+IP → đúng 5 lần kiểm tra BCrypt, 5 request còn lại 429 (test đồng thời bằng `ExecutorService` + `CountDownLatch`).
 - Trong DB, hash của user vừa đăng nhập bắt đầu bằng `$2a$12$`.
 
 ---
@@ -1088,7 +1102,9 @@ private String qrSecret;            // null với vé cũ cho tới khi chạy m
 @Service
 public class QrTokenService {
     public static final String PREFIX = "EQR1.";
-    @Value("${app.qr.step-seconds:30}") private long step;
+    /** Hằng số GIAO THỨC – phải trùng `kQrStepSeconds` bên Flutter; KHÔNG cấu hình được (lệch nhau → QR_EXPIRED). */
+    public static final long STEP_SECONDS = 30;
+    private final long step = STEP_SECONDS;
     @Value("${app.qr.max-past-steps:6}") private long maxPast;      // ~3 phút: đủ thời gian xem thông tin + chụp ảnh
     @Value("${app.qr.max-future-steps:2}") private long maxFuture;  // bù lệch đồng hồ điện thoại
     @Value("${app.checkin.allow-manual-code:true}") private boolean allowManual;
@@ -1142,8 +1158,11 @@ public class QrTokenService {
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
+/// Hằng số GIAO THỨC – phải trùng QrTokenService.STEP_SECONDS ở backend (không cấu hình riêng một phía).
+const int kQrStepSeconds = 30;
+
 String buildQrPayload(String ticketCode, String qrSecret, int epochSeconds) {
-  final window = epochSeconds ~/ 30;
+  final window = epochSeconds ~/ kQrStepSeconds;
   final key = base64Url.decode(base64Url.normalize(qrSecret));
   final mac = Hmac(sha256, key).convert(utf8.encode('$ticketCode.$window')).bytes;
   final sig = base64Url.encode(mac.sublist(0, 16)).replaceAll('=', '');
@@ -1632,7 +1651,6 @@ void onlyOneConcurrentCheckInSucceeds() throws Exception {
 | `app.cors.allowed-origins` | `http://localhost:[*]` | Danh sách origin cho Flutter Web |
 | `app.upload.dir` | `./uploads` | Ảnh sự kiện (công khai) |
 | `app.upload.private-dir` | `./private-uploads/checkins` | Ảnh check-in (cần đăng nhập + quyền) |
-| `app.qr.step-seconds` | `30` | Chu kỳ đổi QR |
 | `app.qr.max-past-steps` | `6` | QR còn hiệu lực trong khoảng 3 phút |
 | `app.qr.max-future-steps` | `2` | Bù lệch đồng hồ điện thoại |
 | `app.checkin.allow-manual-code` | `true` | Cho nhập mã tay / QR tĩnh cũ |
@@ -1648,7 +1666,9 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 
 ## Phụ lục B – Script migration dữ liệu
 
-Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>` với `BK="$(mktemp "$HOME/eventqr-backup-<thời điểm>-XXXXXX")"` (mỗi lần một file mới, quyền chỉ chủ sở hữu đọc được, không ghi đè bản sao lưu tốt trước đó) với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới) và `<admin_user>` là tài khoản quản trị MySQL (tài khoản app ở prod không có `ALTER`, còn `mysqldump` 8.0.21+ cần `PROCESS`); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng – lệnh gộp bash/PowerShell có sẵn trong README) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
+**Thay đổi lược đồ ở các Phase sau (`audit_logs`, `users.token_version`, `tickets.qr_secret`, `event_staff`…):** chỉ ở **dev** (`ddl-auto=update`) Hibernate mới tự tạo. Ở **prod** (`ddl-auto=validate`, tài khoản app **không** có quyền DDL) app sẽ dừng khởi động khi entity trỏ tới bảng/cột chưa có. Vì vậy mỗi Phase thêm bảng/cột phải kèm: (1) script nâng cấp **idempotent** `backend/db/upgrade-phase<N>.sql` (kiểm tra `information_schema` như `upgrade-legacy-schema.sql`), do tài khoản quản trị chạy **trước** khi khởi động bản mới, sau khi đã sao lưu; (2) cập nhật `backend/schema.sql` cho cài mới; (3) kiểm tra: prod khởi động được trên cả DB tạo mới từ `schema.sql` lẫn DB cũ đã chạy script.
+
+Các bước chạy tay: **dừng mọi instance backend** (giữ dừng tới khi nâng cấp + kiểm tra xong, để bản sao lưu không thiếu các ghi mới), **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>` với `BK="$(mktemp "$HOME/eventqr-backup-<thời điểm>-XXXXXX")"` (mỗi lần một file mới, quyền chỉ chủ sở hữu đọc được, không ghi đè bản sao lưu tốt trước đó) với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới) và `<admin_user>` là tài khoản quản trị MySQL (tài khoản app ở prod không có `ALTER`, còn `mysqldump` 8.0.21+ cần `PROCESS`); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng – lệnh gộp bash/PowerShell có sẵn trong README) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 
@@ -1679,7 +1699,7 @@ SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
 
 **2. Chuyển ảnh cũ ra khỏi gốc `uploads/` (Phase 4)**
 
-Ảnh check-in → `private-uploads/checkins/` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `uploads/events/` (URL `/uploads/events/<file>`). **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, theo **lô 200 dòng** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → **chỉ khi mọi UPDATE thành công** mới xóa bản gốc. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`; file gốc còn sót ở gốc `uploads/` không còn được phục vụ công khai (mục 4.2) và có thể xóa tay sau khi kiểm tra.
+Ảnh check-in → `private-uploads/checkins/` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `uploads/events/` (URL `/uploads/events/<file>`). **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → chuẩn hóa đuôi file theo **nội dung** (`.jpg`/`.png` từ magic bytes – bản cũ giữ nguyên đuôi người dùng gửi, kể cả `.JPG`, `.jpeg` hay không đuôi, mà handler mới chỉ nhận đuôi chuẩn) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, qua **file SQL chạy bằng `source` trong một giao dịch** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → **chỉ khi mọi UPDATE thành công** mới xóa bản gốc. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`; file gốc còn sót ở gốc `uploads/` không còn được phục vụ công khai (mục 4.2) và có thể xóa tay sau khi kiểm tra.
 
 ```powershell
 # Một lần: lưu thông tin đăng nhập quản trị (mã hóa) để script không hỏi mật khẩu ở mỗi lệnh
@@ -1695,25 +1715,38 @@ function Move-LegacyUploads([string]$Table, [string]$Column, [string]$DestDir, [
   $files = mysql @conn -N -D $db -e "SELECT SUBSTRING_INDEX($Column,'/',-1) FROM $Table WHERE $Column LIKE '/uploads/%' AND $Column NOT LIKE '/uploads/%/%'"
   if ($LASTEXITCODE -ne 0) { throw "Không đọc được $Table.$Column từ database $db" }
   $files = @($files | Where-Object { $_ } | Sort-Object -Unique)
-  $bad = @(); $verified = @()
+  $bad = @()
+  $renamed = @{}                                                # tên cũ → tên mới (đuôi chuẩn theo NỘI DUNG file)
   foreach ($f in $files) {                                      # 1. SAO CHÉP + kiểm tra (bản gốc giữ nguyên)
     if ($f -notmatch '^[A-Za-z0-9._-]+$') { $bad += "$f (tên file không hợp lệ)"; continue }   # cũng chặn ký tự lạ vào SQL
-    $src = "uploads\$f"; $dst = Join-Path $DestDir $f
+    $src = "uploads\$f"
     if (-not (Test-Path $src)) { $bad += "$f (không có trong uploads)"; continue }
+    # Bản cũ giữ nguyên đuôi người dùng gửi (.JPG, .jpeg, không đuôi…) → chuẩn hóa theo magic bytes
+    $fs = [System.IO.File]::OpenRead((Resolve-Path $src).Path); $h = New-Object byte[] 8; $n = $fs.Read($h, 0, 8); $fs.Close()
+    if ($n -ge 8 -and $h[0] -eq 0x89 -and $h[1] -eq 0x50 -and $h[2] -eq 0x4E -and $h[3] -eq 0x47) { $ext = '.png' }
+    elseif ($n -ge 3 -and $h[0] -eq 0xFF -and $h[1] -eq 0xD8 -and $h[2] -eq 0xFF) { $ext = '.jpg' }
+    else { $bad += "$f (không phải ảnh JPEG/PNG)"; continue }
+    $new = [System.IO.Path]::GetFileNameWithoutExtension($f) + $ext
+    if ($renamed.Values -contains $new) { $bad += "$f (trùng tên đích $new với file khác)"; continue }
+    $dst = Join-Path $DestDir $new
     Copy-Item $src $dst -Force
     $h1 = (Get-FileHash $src).Hash; $h2 = (Get-FileHash $dst).Hash
     if (-not $h1 -or $h1 -ne $h2) { $bad += "$f (bản sao không khớp)"; continue }
-    $verified += $f
+    $renamed[$f] = $new
   }
   if ($bad.Count -gt 0) { throw "${Table}: KHÔNG cập nhật, uploads giữ nguyên. Lỗi: $($bad -join '; ')" }
-  # 2. UPDATE theo lô 200 – CHỈ các dòng có file đã kiểm tra (danh sách tường minh, không dùng LIKE)
-  for ($i = 0; $i -lt $verified.Count; $i += 200) {
-    $batch = $verified[$i..([Math]::Min($i + 199, $verified.Count - 1))]
-    $in = ($batch | ForEach-Object { "'/uploads/$_'" }) -join ','
-    mysql @conn -D $db -e "UPDATE $Table SET $Column = CONCAT('$NewPrefix', SUBSTRING_INDEX($Column,'/',-1)) WHERE $Column IN ($in)"
-    if ($LASTEXITCODE -ne 0) { throw "${Table}: UPDATE lô bắt đầu từ $i thất bại – các lô trước đã xong, uploads giữ nguyên; chạy lại script để làm tiếp" }
-  }
-  return ,$verified
+  if ($renamed.Count -eq 0) { return @() }
+  # 2. UPDATE từng dòng đã kiểm tra, ghi vào FILE SQL rồi chạy bằng `source` trong MỘT giao dịch
+  #    (không có giới hạn độ dài dòng lệnh Windows; lỗi giữa chừng → mysql thoát, giao dịch không COMMIT)
+  $sql = New-TemporaryFile
+  $lines = @('START TRANSACTION;') +
+           @($renamed.GetEnumerator() | ForEach-Object { "UPDATE $Table SET $Column = '$NewPrefix$($_.Value)' WHERE $Column = '/uploads/$($_.Key)';" }) +
+           @('COMMIT;')
+  [System.IO.File]::WriteAllLines($sql.FullName, $lines)
+  mysql @conn -D $db -e "source $($sql.FullName -replace '\\', '/')"
+  $code = $LASTEXITCODE; Remove-Item $sql
+  if ($code -ne 0) { throw "${Table}: UPDATE thất bại, đã rollback – uploads giữ nguyên, DB vẫn trỏ ảnh cũ; sửa lỗi rồi chạy lại" }
+  return @($renamed.Keys)
 }
 
 $events   = Move-LegacyUploads 'events'    'image_url' 'uploads\events'           '/uploads/events/'

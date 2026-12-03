@@ -6,7 +6,9 @@ import com.eventqr.backend.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -45,13 +47,18 @@ public class DataSeeder implements SmartInitializingSingleton {
     @Value("${app.admin.email:admin@gmail.com}")
     private String adminEmail;
 
-    /** Mật khẩu do người vận hành đặt tường minh (ADMIN_INITIAL_PASSWORD). */
-    @Value("${app.admin.initial-password:}")
-    private String initialPassword;
+    /**
+     * Mật khẩu do người vận hành đặt tường minh (ADMIN_INITIAL_PASSWORD). KHÔNG dùng @Value: mật khẩu chứa
+     * {@code #{...}} / {@code ${...}} sẽ bị Spring đánh giá/thay thế – đọc nguyên văn qua LiteralPropertyReader.
+     */
+    private String initialPassword = "";
 
-    /** Mật khẩu demo chỉ dùng để TẠO admin trên DB trống ở dev; không bao giờ dùng để reset. */
-    @Value("${app.admin.default-bootstrap-password:}")
-    private String defaultBootstrapPassword;
+    /** Mật khẩu demo chỉ dùng để TẠO admin trên DB trống ở dev; không bao giờ dùng để reset. Đọc nguyên văn. */
+    private String defaultBootstrapPassword = "";
+
+    /** Có khi chạy trong Spring; test dựng DataSeeder trực tiếp thì đặt các trường mật khẩu bằng tay. */
+    @Autowired(required = false)
+    private ConfigurableEnvironment environment;
 
     @Value("${app.admin.reset-password:false}")
     private boolean resetPassword;
@@ -79,6 +86,10 @@ public class DataSeeder implements SmartInitializingSingleton {
 
     @Override
     public void afterSingletonsInstantiated() {
+        if (environment != null) {
+            initialPassword = LiteralPropertyReader.read(environment, "app.admin.initial-password");
+            defaultBootstrapPassword = LiteralPropertyReader.read(environment, "app.admin.default-bootstrap-password");
+        }
         run();
     }
 
