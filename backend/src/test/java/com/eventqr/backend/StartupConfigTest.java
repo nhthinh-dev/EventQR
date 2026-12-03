@@ -99,6 +99,7 @@ class StartupConfigTest {
         assertThatThrownBy(() -> seeder(repo, ENCODER, "", "admin123", true, false, false).run())
                 .isInstanceOf(IllegalStateException.class);
         verify(repo, never()).save(any());
+        verify(repo, never()).updatePassword(any(), any());
         assertThat(ENCODER.matches("My-Own-Pass1", existing.getPassword())).isTrue();
     }
 
@@ -110,6 +111,7 @@ class StartupConfigTest {
         assertThatThrownBy(() -> seeder(repo, ENCODER, "N3w-Strong-Pass", true, true, true).run())
                 .isInstanceOf(IllegalStateException.class);
         verify(repo, never()).save(any());
+        verify(repo, never()).updatePassword(any(), any());
     }
 
     @Test
@@ -170,6 +172,7 @@ class StartupConfigTest {
         assertThatThrownBy(() -> seeder(repo, ENCODER, "N3w-Strong-Pass", true, true, true).run())
                 .isInstanceOf(IllegalStateException.class);
         verify(repo, never()).save(any());
+        verify(repo, never()).updatePassword(any(), any());
         assertThat(user.getPassword()).isEqualTo("x");
     }
 
@@ -184,9 +187,15 @@ class StartupConfigTest {
         assertThatThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run())
                 .isInstanceOf(IllegalStateException.class);
 
+        // Giả lập UPDATE cột password trong DB: lần đọc sau (findByRole) thấy hash mới
+        when(repo.updatePassword(eq(1L), any())).thenAnswer(inv -> {
+            legacy.setPassword(inv.getArgument(1));
+            return 1;
+        });
         seeder(repo, ENCODER, "N3w-Strong-Pass", true, true, true).run();
-        verify(repo).save(legacy);
-        assertThat(ENCODER.matches("N3w-Strong-Pass", legacy.getPassword())).isTrue();
+        // Xoay chỉ ghi đúng cột password, không save() cả entity
+        verify(repo).updatePassword(eq(1L), argThat(h -> ENCODER.matches("N3w-Strong-Pass", h)));
+        verify(repo, never()).save(any());
         assertThat(ENCODER.matches("admin123", legacy.getPassword())).isFalse();
     }
 

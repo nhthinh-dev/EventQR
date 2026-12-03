@@ -7,6 +7,7 @@ import org.springframework.core.env.ConfigurableEnvironment;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Chặn bật profile "prod" cùng lúc với profile nới lỏng ("dev", "test").
@@ -33,7 +34,10 @@ public class ProfileSafetyGuard implements EnvironmentPostProcessor, Ordered {
     }
 
     static void assertSafe(String... activeProfiles) {
-        List<String> active = Arrays.asList(activeProfiles);
+        // Không phân biệt hoa/thường: trên Windows (classpath dạng thư mục) profile "DEV" vẫn nạp application-dev.properties
+        List<String> active = Arrays.stream(activeProfiles)
+                .map(p -> p == null ? "" : p.trim().toLowerCase(Locale.ROOT))
+                .toList();
         if (!active.contains(PROD)) {
             return;
         }

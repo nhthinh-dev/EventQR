@@ -36,12 +36,44 @@ class PasswordRotationSessionTest extends RegressionTestSupport {
 
         // Mô phỏng DataSeeder.resetAdminPassword: chỉ cập nhật hash mật khẩu
         User user = userRepository.findByEmail(email).orElseThrow();
-        user.setPassword(passwordEncoder.encode("N3w-Strong-Pass"));
-        userRepository.save(user);
+        userRepository.updatePassword(user.getId(), passwordEncoder.encode("N3w-Strong-Pass"));
 
         mvc.perform(auth(get("/api/users/me"), oldToken)).andExpect(status().isUnauthorized());
         String newToken = login(email, "N3w-Strong-Pass");
         mvc.perform(auth(get("/api/users/me"), newToken)).andExpect(status().isOk());
+    }
+
+    @Test
+    void staleEntitySaveCannotUndoPasswordRotationOrLock() throws Exception {
+        String email = uniqueEmail("stale");
+        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("name", "Ban cu", "email", email, "password", STRONG_PASSWORD))))
+                .andExpect(status().isCreated());
+        // Instance B đọc bản User (hash cũ, đang hoạt động) trước khi instance A xoay mật khẩu và admin khóa tài khoản
+        User stale = userRepository.findByEmail(email).orElseThrow();
+        String oldHash = stale.getPassword();
+
+        userRepository.updatePassword(stale.getId(), passwordEncoder.encode("N3w-Strong-Pass"));
+        mvc.perform(auth(post("/api/admin/users/" + stale.getId() + "/toggle-lock"), adminToken()))
+                .andExpect(status().isNoContent());
+
+        // B lưu bản cũ (vd. updateMyProfile đọc trước đó) – không được ghi đè password / is_active
+        stale.setPhone("0900000000");
+        stale.setPassword(oldHash);
+        stale.setIsActive(true);
+        userRepository.save(stale);
+
+        User fresh = userRepository.findByEmail(email).orElseThrow();
+        assertThat(fresh.getPhone()).isEqualTo("0900000000");
+        assertThat(passwordEncoder.matches("N3w-Strong-Pass", fresh.getPassword())).isTrue();
+        assertThat(fresh.getIsActive()).isFalse();
+
+        // Mở khóa lại: toggle nguyên tử trong DB
+        mvc.perform(auth(post("/api/admin/users/" + fresh.getId() + "/toggle-lock"), adminToken()))
+                .andExpect(status().isNoContent());
+        assertThat(userRepository.findByEmail(email).orElseThrow().getIsActive()).isTrue();
+        mvc.perform(auth(post("/api/admin/users/999999/toggle-lock"), adminToken()))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

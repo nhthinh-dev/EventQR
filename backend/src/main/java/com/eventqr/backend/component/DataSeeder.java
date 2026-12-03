@@ -97,8 +97,9 @@ public class DataSeeder implements SmartInitializingSingleton {
         if (admin.getRole() != Role.ADMIN) {
             failEmailOwnedByNonAdmin(admin);
         }
-        admin.setPassword(passwordEncoder.encode(initialPassword));
-        userRepository.save(admin);
+        // Chỉ ghi cột password (không save cả entity) → không ghi đè thay đổi đồng thời của instance khác,
+        // và không bị một save() cũ ở nơi khác hoàn tác. Đổi hash ⇒ mọi token cũ của tài khoản mất hiệu lực.
+        userRepository.updatePassword(admin.getId(), passwordEncoder.encode(initialPassword));
         log.warn("Đã xoay mật khẩu tài khoản ADMIN {} theo ADMIN_INITIAL_PASSWORD. "
                 + "Hãy gỡ ADMIN_RESET_PASSWORD khỏi cấu hình.", adminEmail);
     }

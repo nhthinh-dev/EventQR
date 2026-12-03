@@ -21,6 +21,9 @@ class ProfileSafetyGuardTest {
         assertThatThrownBy(() -> run("prod", "dev")).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> run("dev", "prod")).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> run("test", "prod")).isInstanceOf(IllegalStateException.class);
+        // Windows + classpath dạng thư mục: "DEV" vẫn nạp application-dev.properties
+        assertThatThrownBy(() -> run("PROD", "DEV")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> run("prod", " Dev ")).isInstanceOf(IllegalStateException.class);
     }
 
     @Test

@@ -150,9 +150,9 @@ public class AdminService {
     }
 
     public void toggleUserLock(Long id) {
-        User user = userRepository.findById(id)
-                .orElseThrow(() -> new AppException(ErrorCode.VALIDATION_ERROR));
-        user.setIsActive(!Boolean.TRUE.equals(user.getIsActive()));
-        userRepository.save(user);
+        // Cập nhật đúng cột is_active, nguyên tử trong DB (không đọc-sửa-ghi cả entity)
+        if (userRepository.toggleActive(id) == 0) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR);
+        }
     }
 }
