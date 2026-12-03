@@ -22,8 +22,8 @@ import java.util.Optional;
  *       (chỉ có ở profile dev). Không có mật khẩu và {@code require-bootstrap=true} → dừng khởi động.</li>
  *   <li><b>Xoay mật khẩu</b>: {@code ADMIN_RESET_PASSWORD=true} + ADMIN_INITIAL_PASSWORD tường minh, áp dụng
  *       cho tài khoản {@code ADMIN_EMAIL}; không tìm thấy tài khoản đích → dừng khởi động.</li>
- *   <li><b>Chặn mật khẩu demo</b>: {@code forbid-default-password=true} → nếu BẤT KỲ ADMIN đang hoạt động nào
- *       còn dùng "admin123" thì dừng khởi động.</li>
+ *   <li><b>Chặn mật khẩu demo</b>: {@code forbid-default-password=true} → nếu BẤT KỲ ADMIN nào (kể cả đang bị
+ *       khóa – vì có thể được mở khóa sau khi app đã chạy) còn dùng "admin123" thì dừng khởi động.</li>
  *   <li>Khi cần tạo/xoay mà email cấu hình thuộc tài khoản không phải ADMIN → dừng khởi động.
  *       Không bao giờ ghi mật khẩu ra log.</li>
  * </ul>
@@ -83,7 +83,7 @@ public class DataSeeder implements SmartInitializingSingleton {
         }
 
         if (forbidDefaultPassword) {
-            assertNoActiveAdminUsesDemoPassword();
+            assertNoAdminUsesDemoPassword();
         }
     }
 
@@ -129,10 +129,14 @@ public class DataSeeder implements SmartInitializingSingleton {
         log.info("Đã tạo tài khoản ADMIN {}. Hãy đổi mật khẩu sau khi đăng nhập.", adminEmail);
     }
 
-    private void assertNoActiveAdminUsesDemoPassword() {
+    /**
+     * Kiểm tra cả admin đang bị khóa: nếu bỏ qua, admin khác có thể mở khóa (AdminService.toggleUserLock)
+     * sau khi app đã khởi động và tài khoản đăng nhập được ngay bằng mật khẩu demo công khai.
+     * Xoay mật khẩu (ADMIN_RESET_PASSWORD) áp dụng được cho cả tài khoản đang khóa.
+     */
+    private void assertNoAdminUsesDemoPassword() {
         for (User admin : userRepository.findByRole(Role.ADMIN)) {
-            boolean active = !Boolean.FALSE.equals(admin.getIsActive());
-            if (active && passwordEncoder.matches(LEGACY_DEFAULT_PASSWORD, admin.getPassword())) {
+            if (passwordEncoder.matches(LEGACY_DEFAULT_PASSWORD, admin.getPassword())) {
                 throw new IllegalStateException("Tài khoản ADMIN " + admin.getEmail() + " vẫn dùng mật khẩu demo mặc định. "
                         + "Khởi động một lần với ADMIN_EMAIL=" + admin.getEmail()
                         + ", ADMIN_INITIAL_PASSWORD=<mật khẩu mới> và ADMIN_RESET_PASSWORD=true để xoay mật khẩu.");

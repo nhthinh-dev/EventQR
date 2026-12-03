@@ -23,7 +23,13 @@ public class ProfileSafetyGuard implements EnvironmentPostProcessor, Ordered {
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
-        assertSafe(environment.getActiveProfiles());
+        assertSafe(effectiveProfiles(environment));
+    }
+
+    /** Không có profile active → Spring nạp cấu hình theo spring.profiles.default, nên phải kiểm tra danh sách đó. */
+    static String[] effectiveProfiles(ConfigurableEnvironment environment) {
+        String[] active = environment.getActiveProfiles();
+        return active.length > 0 ? active : environment.getDefaultProfiles();
     }
 
     static void assertSafe(String... activeProfiles) {

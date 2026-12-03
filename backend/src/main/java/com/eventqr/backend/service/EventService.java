@@ -58,11 +58,12 @@ public class EventService {
     }
 
     /**
-     * Cột DATETIME trong schema.sql chỉ lưu đến giây (MySQL còn làm TRÒN phần lẻ) → chuẩn hóa về giây
-     * trước khi so sánh và lưu, để kiểm tra ở service trùng khớp với giá trị thực sự được lưu.
+     * Cột thời gian là DATETIME(6) (schema.sql, script nâng cấp và Hibernate ddl-auto đều thống nhất), tức lưu
+     * đến micro giây; MySQL làm TRÒN phần lẻ dư → chuẩn hóa về micro giây trước khi so sánh và lưu, để kiểm tra
+     * ở service trùng khớp với giá trị thực sự được lưu.
      */
     static java.time.LocalDateTime toStoredPrecision(java.time.LocalDateTime time) {
-        return time == null ? null : time.truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        return time == null ? null : time.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     /** DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500. */

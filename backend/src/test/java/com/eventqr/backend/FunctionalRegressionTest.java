@@ -148,14 +148,19 @@ class FunctionalRegressionTest extends RegressionTestSupport {
                 "startTime", start.withNano(0).toString(), "endTime", start.withNano(0).toString(), "capacity", 30);
         mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
                 .content(json(equalTimes))).andExpect(status().isBadRequest());
-        // DATETIME lưu đến giây: chỉ lệch phần lẻ giây vẫn là "bằng nhau" khi lưu → phải 400 (cả tạo lẫn sửa)
+        // DATETIME(6) lưu đến micro giây: lệch dưới 1µs vẫn là "bằng nhau" khi lưu → phải 400 (cả tạo lẫn sửa)
         LocalDateTime whole = start.withNano(0);
+        Map<String, Object> subMicro = Map.of("title", "Le micro", "location", "HCM",
+                "startTime", whole.toString(), "endTime", whole.withNano(400).toString(), "capacity", 30);
+        mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
+                .content(json(subMicro))).andExpect(status().isBadRequest());
+        mvc.perform(auth(post("/api/events"), admin).contentType(MediaType.APPLICATION_JSON)
+                .content(json(subMicro))).andExpect(status().isBadRequest());
+        // Lệch phần lẻ giây (≥ 1µs) là khoảng hợp lệ, giữ nguyên độ chính xác như trước
         Map<String, Object> subSecond = Map.of("title", "Le giay", "location", "HCM",
                 "startTime", whole.toString(), "endTime", whole.withNano(400_000_000).toString(), "capacity", 30);
         mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
-                .content(json(subSecond))).andExpect(status().isBadRequest());
-        mvc.perform(auth(post("/api/events"), admin).contentType(MediaType.APPLICATION_JSON)
-                .content(json(subSecond))).andExpect(status().isBadRequest());
+                .content(json(subSecond))).andExpect(status().isOk());
 
         mvc.perform(auth(delete("/api/events/" + eventId), admin)).andExpect(status().isNoContent());
 

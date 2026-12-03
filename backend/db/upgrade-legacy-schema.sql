@@ -3,7 +3,9 @@
 --  (commit đầu tiên) lên lược đồ hiện tại, KHÔNG mất dữ liệu.
 --
 --  Bản cũ thiếu: users.phone, users.dob, users.is_active,
---                events.cancel_deadline_hours.
+--                events.cancel_deadline_hours;
+--  và dùng DATETIME (giây) thay vì DATETIME(6) (micro giây) như lược đồ hiện tại
+--  / bảng do Hibernate ddl-auto tạo → đổi sang DATETIME(6), giữ nguyên dữ liệu.
 --
 --  * Idempotent: chạy lại nhiều lần không lỗi (cột đã có thì bỏ qua).
 --  * Không cần DELIMITER / stored procedure → chạy được bằng mysql CLI,
@@ -44,4 +46,55 @@ SET @ddl = (SELECT IF(COUNT(*) = 0,
     'DO 0')
   FROM information_schema.columns
   WHERE table_schema = DATABASE() AND table_name = 'events' AND column_name = 'cancel_deadline_hours');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- Cột thời gian: DATETIME (giây) → DATETIME(6) (micro giây); cột đã là DATETIME(6) thì bỏ qua.
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE users MODIFY COLUMN created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'created_at'
+    AND data_type = 'datetime' AND datetime_precision = 0);
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE events MODIFY COLUMN start_time DATETIME(6) NOT NULL',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'events' AND column_name = 'start_time'
+    AND data_type = 'datetime' AND datetime_precision = 0);
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE events MODIFY COLUMN end_time DATETIME(6) NOT NULL',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'events' AND column_name = 'end_time'
+    AND data_type = 'datetime' AND datetime_precision = 0);
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE events MODIFY COLUMN created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'events' AND column_name = 'created_at'
+    AND data_type = 'datetime' AND datetime_precision = 0);
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE bookings MODIFY COLUMN booking_time DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'bookings' AND column_name = 'booking_time'
+    AND data_type = 'datetime' AND datetime_precision = 0);
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE tickets MODIFY COLUMN created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'tickets' AND column_name = 'created_at'
+    AND data_type = 'datetime' AND datetime_precision = 0);
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(COUNT(*) = 1,
+    'ALTER TABLE check_ins MODIFY COLUMN checked_in_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)',
+    'DO 0')
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'check_ins' AND column_name = 'checked_in_at'
+    AND data_type = 'datetime' AND datetime_precision = 0);
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;

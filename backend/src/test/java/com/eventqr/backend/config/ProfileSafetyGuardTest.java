@@ -24,6 +24,20 @@ class ProfileSafetyGuardTest {
     }
 
     @Test
+    void conflictingDefaultProfilesAreRejectedWhenNoneActive() {
+        MockEnvironment env = new MockEnvironment();
+        env.setDefaultProfiles("dev", "prod");
+        assertThatThrownBy(() -> new ProfileSafetyGuard().postProcessEnvironment(env, new SpringApplication()))
+                .isInstanceOf(IllegalStateException.class);
+
+        MockEnvironment explicit = new MockEnvironment();
+        explicit.setDefaultProfiles("dev", "prod");
+        explicit.setActiveProfiles("prod");   // active ghi đè default → chỉ prod được nạp
+        assertThatNoException().isThrownBy(
+                () -> new ProfileSafetyGuard().postProcessEnvironment(explicit, new SpringApplication()));
+    }
+
+    @Test
     void singleProfilesAreAllowed() {
         assertThatNoException().isThrownBy(() -> run("prod"));
         assertThatNoException().isThrownBy(() -> run("dev"));

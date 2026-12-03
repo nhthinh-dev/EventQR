@@ -196,13 +196,15 @@ class StartupConfigTest {
     }
 
     @Test
-    void disabledAdminOnDemoPasswordDoesNotBlockProd() {
+    void lockedAdminOnDemoPasswordAlsoBlocksProd() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
         User configured = admin(1L, "admin@gmail.com", ENCODER.encode("N3w-Strong-Pass"), true);
         User disabled = admin(2L, "old@example.com", ENCODER.encode("admin123"), false);
         when(repo.findByEmail(any())).thenReturn(Optional.of(configured));
         when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(configured, disabled));
-        assertThatNoException().isThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run());
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("old@example.com");
     }
 }

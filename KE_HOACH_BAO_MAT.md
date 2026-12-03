@@ -261,7 +261,7 @@ class SecurityRegressionTest {
 }
 ```
 
-**Chốt chặn khởi động (Phase 0):** `JwtUtil` từ chối `JWT_SECRET` < 32 byte hoặc trùng khóa đã công khai (so SHA-256); `ProfileSafetyGuard` (EnvironmentPostProcessor) từ chối bật `prod` cùng `dev`/`test`; `DataSeeder` chặn mọi ADMIN đang hoạt động còn dùng `admin123` ở prod. `EventService` chuẩn hóa `startTime/endTime` về giây (đúng độ chính xác `DATETIME`) trước khi kiểm tra `end > start`.
+**Chốt chặn khởi động (Phase 0):** `JwtUtil` từ chối `JWT_SECRET` < 32 byte hoặc trùng khóa đã công khai (so SHA-256); `ProfileSafetyGuard` (EnvironmentPostProcessor) từ chối bật `prod` cùng `dev`/`test` (xét profile active, hoặc `spring.profiles.default` khi không có active); `DataSeeder` chặn mọi ADMIN (kể cả đang khóa) còn dùng `admin123` ở prod. Cột thời gian thống nhất `DATETIME(6)` (schema.sql = script nâng cấp = Hibernate) và `EventService` chuẩn hóa `startTime/endTime` về micro giây trước khi kiểm tra `end > start`.
 
 **Kiểm tra Phase 0:** `mvn spring-boot:run` khởi động được với `secrets.properties`, chạy R1–R14 OK, `git status` không còn `target/`, `uploads/`.
 
@@ -1659,7 +1659,7 @@ Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` �
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 
-Bản cũ thiếu `users.phone`, `users.dob`, `users.is_active`, `events.cancel_deadline_hours` → profile `prod` (`ddl-auto=validate`) sẽ từ chối khởi động. Chạy script idempotent `backend/db/upgrade-legacy-schema.sql` (thêm cột nếu thiếu qua `information_schema` + `PREPARE`, không cần `DELIMITER`):
+Bản cũ thiếu `users.phone`, `users.dob`, `users.is_active`, `events.cancel_deadline_hours` → profile `prod` (`ddl-auto=validate`) sẽ từ chối khởi động; đồng thời cột thời gian là `DATETIME` (giây) thay vì `DATETIME(6)`. Chạy script idempotent `backend/db/upgrade-legacy-schema.sql` (thêm cột nếu thiếu qua `information_schema` + `PREPARE`, không cần `DELIMITER`):
 
 ```bash
 mysql -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
