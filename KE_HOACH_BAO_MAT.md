@@ -118,11 +118,22 @@ git rm -r --cached backend/target backend/uploads
 `application.properties` vẫn được commit, vì sau bước 0.3 file này không còn chứa secret.
 
 > ⚠️ **Không mất ảnh khi cập nhật máy khác:** trên máy (hoặc server) đang có bản checkout cũ, `git pull` commit này sẽ **xóa** các file trong `backend/uploads/` vốn được git theo dõi, trong khi DB vẫn trỏ tới URL `/uploads/...`. Trước khi pull hãy sao lưu thư mục:
+> Chỉ `git pull` khi đã có **bản sao lưu mới, được kiểm tra từng file** (sao chép lỗi → script dừng, không pull):
 > ```powershell
-> Copy-Item -Recurse backend\uploads $env:TEMP\eventqr-uploads-backup
+> $ErrorActionPreference = 'Stop'                                   # lỗi sao chép / đọc file → dừng ngay
+> $src = (Resolve-Path backend\uploads).Path
+> $bk  = Join-Path $env:TEMP ("eventqr-uploads-" + (Get-Date -Format yyyyMMdd-HHmmss))   # thư mục MỚI mỗi lần
+> Copy-Item -Recurse $src $bk
+> foreach ($f in Get-ChildItem -Recurse -File $src) {               # so hash từng file với bản sao
+>   $copy = Join-Path $bk $f.FullName.Substring($src.Length)
+>   if (-not (Test-Path $copy) -or (Get-FileHash $f.FullName).Hash -ne (Get-FileHash $copy).Hash) {
+>     throw "Sao lưu không khớp: $($f.FullName) – KHÔNG pull"
+>   }
+> }
 > git pull
+> if ($LASTEXITCODE -ne 0) { throw "git pull thất bại – bản sao lưu vẫn ở $bk" }
 > New-Item -ItemType Directory -Force backend\uploads | Out-Null   # pull có thể xóa luôn thư mục
-> Copy-Item -Recurse -Force $env:TEMP\eventqr-uploads-backup\* backend\uploads\
+> Copy-Item -Recurse -Force (Join-Path $bk '*') backend\uploads\
 > ```
 > Từ commit này trở đi, `backend/uploads/` bị `.gitignore` nên git không động tới nữa.
 
@@ -221,12 +232,25 @@ ADMIN_INITIAL_PASSWORD=
 </dependency>
 ```
 
+**Không** khai báo H2 bằng `spring.datasource.*`: biến môi trường `SPRING_DATASOURCE_URL`/`..._USERNAME`/`..._PASSWORD` (hay `spring.datasource.hikari.*`) trên máy dev được ưu tiên hơn file profile và sẽ cho `create-drop` chạy thẳng vào MySQL thật. Test tự tạo DataSource H2 – khi đã có bean DataSource, Spring Boot bỏ qua mọi cấu hình `spring.datasource.*`:
+
+```java
+// src/test/java/com/eventqr/backend/TestDataSourceConfig.java
+@TestConfiguration(proxyBeanMethods = false)
+public class TestDataSourceConfig {
+    @Bean @Primary
+    public DataSource testDataSource() {
+        return new SimpleDriverDataSource(new org.h2.Driver(),
+                "jdbc:h2:mem:eventqr;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+    }
+}
+```
+
+Kèm một test khẳng định URL kết nối bắt đầu bằng `jdbc:h2:mem:` (`TestDatabaseIsolationTest`).
+
 `src/test/resources/application-test.properties`:
 
 ```properties
-spring.datasource.url=jdbc:h2:mem:eventqr;MODE=MySQL;DB_CLOSE_DELAY=-1
-spring.datasource.username=sa
-spring.datasource.password=
 spring.jpa.hibernate.ddl-auto=create-drop
 # khóa ngẫu nhiên mỗi lần chạy – JwtUtil từ chối mọi khóa đã công khai trong repo
 app.jwt.secret=${random.uuid}${random.uuid}
@@ -237,6 +261,7 @@ Khung test (đăng nhập thật để lấy token, vì controller cần `Custom
 
 ```java
 @SpringBootTest
+@Import(TestDataSourceConfig.class)   // bắt buộc: H2 cô lập, không phụ thuộc biến môi trường
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class SecurityRegressionTest {
@@ -1652,9 +1677,10 @@ SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
 
 **2. Chuyển ảnh check-in cũ sang thư mục riêng tư (Phase 4)**
 
-Dùng **đúng database trong `DB_URL`** (`$db`) cho cả bước đọc danh sách lẫn bước cập nhật. Thứ tự an toàn: **sao chép** (không di chuyển) → kiểm tra đủ và khớp nội dung → cập nhật `photo_url` → **chỉ khi UPDATE thành công** mới xóa bản gốc. Lỗi ở bất kỳ bước nào thì `uploads/` vẫn nguyên vẹn và DB vẫn trỏ đúng ảnh cũ; chạy lại được nhiều lần:
+**Dừng backend** (không nhận check-in mới) trong lúc chạy. Dùng **đúng database trong `DB_URL`** (`$db`) cho cả bước đọc danh sách lẫn bước cập nhật. Thứ tự an toàn: **sao chép** (không di chuyển) → kiểm tra đủ và khớp nội dung (mọi lỗi đọc/chép đều dừng script) → cập nhật `photo_url` **chỉ cho đúng các dòng có file đã kiểm tra** → **chỉ khi UPDATE thành công** mới xóa bản gốc. Lỗi ở bất kỳ bước nào thì `uploads/` vẫn nguyên vẹn và DB vẫn trỏ đúng ảnh cũ; chạy lại được nhiều lần:
 
 ```powershell
+$ErrorActionPreference = 'Stop'                    # Copy-Item / Get-FileHash lỗi → dừng, không chạy UPDATE
 cd backend
 $db   = '<db>'                                     # tên database trong DB_URL
 $conn = @('--protocol=TCP', '-h', '<host>', '-P', '<port>', '-u', '<admin_user>', '-p')
@@ -1664,21 +1690,26 @@ $files = mysql @conn -N -D $db -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM
 if ($LASTEXITCODE -ne 0) { throw "Không đọc được danh sách ảnh từ database $db" }
 
 $files = @($files | Where-Object { $_ })
-$bad = @()
+$bad = @(); $verified = @()
 foreach ($f in $files) {                                        # 1. SAO CHÉP + kiểm tra (bản gốc giữ nguyên)
+  if ($f -notmatch '^[A-Za-z0-9._-]+$') { $bad += "$f (tên file không hợp lệ)"; continue }   # cũng chặn ký tự lạ vào SQL
   $src = "uploads\$f"; $dst = "private-uploads\checkins\$f"
   if (-not (Test-Path $src)) { $bad += "$f (không có trong uploads)"; continue }
   Copy-Item $src $dst -Force
-  if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) { $bad += "$f (bản sao không khớp)" }
+  $h1 = (Get-FileHash $src).Hash; $h2 = (Get-FileHash $dst).Hash
+  if (-not $h1 -or $h1 -ne $h2) { $bad += "$f (bản sao không khớp)"; continue }
+  $verified += $f
 }
 if ($bad.Count -gt 0) { throw "KHÔNG cập nhật photo_url, uploads giữ nguyên. Lỗi: $($bad -join '; ')" }
+if ($verified.Count -eq 0) { Write-Host "Không có ảnh cần chuyển"; return }
 
-# 2. Cập nhật DB – chỉ khi mọi bản sao đã đủ và khớp
-mysql @conn -D $db -e "UPDATE check_ins SET photo_url = REPLACE(photo_url, '/uploads/', '/api/files/checkins/') WHERE photo_url LIKE '/uploads/%'"
+# 2. Cập nhật DB – CHỈ các dòng có file đã sao chép + kiểm tra (danh sách tường minh, không dùng LIKE)
+$inList = ($verified | ForEach-Object { "'/uploads/$_'" }) -join ','
+mysql @conn -D $db -e "UPDATE check_ins SET photo_url = CONCAT('/api/files/checkins/', SUBSTRING_INDEX(photo_url,'/',-1)) WHERE photo_url IN ($inList)"
 if ($LASTEXITCODE -ne 0) { throw "UPDATE photo_url thất bại – uploads giữ nguyên, DB vẫn trỏ ảnh cũ; sửa lỗi rồi chạy lại" }
 
-# 3. Chỉ sau khi UPDATE thành công mới xóa bản gốc (ảnh không còn được phục vụ công khai)
-foreach ($f in $files) { Remove-Item "uploads\$f" }
+# 3. Chỉ sau khi UPDATE thành công mới xóa bản gốc của đúng các file đã chuyển
+foreach ($f in $verified) { Remove-Item "uploads\$f" }
 ```
 
 **3. Vé cũ (Phase 5):** chạy backend một lần với `--app.migration.harden-tickets=true` (mục 5.6).

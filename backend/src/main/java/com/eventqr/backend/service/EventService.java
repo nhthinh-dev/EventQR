@@ -58,9 +58,11 @@ public class EventService {
     }
 
     /**
-     * Cột thời gian là DATETIME(6) (schema.sql, script nâng cấp và Hibernate ddl-auto đều thống nhất), tức lưu
-     * đến micro giây; MySQL làm TRÒN (nửa lên) phần lẻ dư → làm tròn y hệt về micro giây trước khi so sánh và lưu,
-     * để kiểm tra ở service trùng khớp với giá trị thực sự được lưu.
+     * Chính sách của ỨNG DỤNG (không phụ thuộc DB): cột thời gian là DATETIME(6) – lưu đến micro giây – và phần
+     * dưới micro giây luôn được làm TRÒN nửa lên NGAY TẠI ĐÂY, trước khi so sánh và trước khi lưu. Giá trị gửi
+     * xuống JDBC vì vậy đã đúng độ chính xác của cột, nên chế độ của phiên MySQL (làm tròn mặc định hay
+     * TIME_TRUNCATE_FRACTIONAL) không còn tác dụng: DB lưu đúng giá trị đã kiểm tra. App Flutter gửi tối đa
+     * micro giây (Dart DateTime) nên không bị ảnh hưởng.
      */
     static java.time.LocalDateTime toStoredPrecision(java.time.LocalDateTime time) {
         if (time == null) {

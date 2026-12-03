@@ -162,6 +162,10 @@ class FunctionalRegressionTest extends RegressionTestSupport {
                 "capacity", 30);
         mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
                 .content(json(straddle))).andExpect(status().isOk());
+        // Giá trị LƯU (đọc lại) chính là giá trị đã làm tròn – độc lập với chế độ làm tròn/cắt của phiên MySQL
+        mvc.perform(auth(get("/api/events/" + eventId), admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.startTime").value(org.hamcrest.Matchers.endsWith(".001234")))
+                .andExpect(jsonPath("$.endTime").value(org.hamcrest.Matchers.endsWith(".001235")));
         // .001234400 và .001234499 cùng làm tròn về .001234 → bằng nhau khi lưu → 400
         Map<String, Object> sameMicro = Map.of("title", "Cung micro", "location", "HCM",
                 "startTime", whole.withNano(1_234_400).toString(), "endTime", whole.withNano(1_234_499).toString(),
