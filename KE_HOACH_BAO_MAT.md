@@ -485,8 +485,9 @@ public class AuditLog {
 ### 2.3 `AuditService`: không bao giờ làm hỏng nghiệp vụ
 
 Hai quy tắc thiết kế:
-- **Thất bại** được ghi ngay trong transaction riêng (`REQUIRES_NEW`), nên vẫn còn log kể cả khi transaction nghiệp vụ rollback.
+- **Thất bại** được ghi ngay, **độc lập** với transaction nghiệp vụ, nên vẫn còn log kể cả khi transaction đó rollback.
 - **Thành công** được ghi **sau khi commit** (`afterCommit`), nên không có chuyện log báo “thành công” trong khi DB đã rollback.
+- File `logs/audit.log` được ghi **đồng bộ** (luôn có). Bản ghi DB đi qua **một luồng ghi riêng với hàng đợi giới hạn**: luồng nghiệp vụ đang giữ kết nối không bao giờ phải chờ kết nối thứ hai từ pool (ghi `REQUIRES_NEW` ngay trên luồng nghiệp vụ sẽ làm N request đồng thời cùng chờ kết nối tới khi pool hết hạn), và audit dùng tối đa **một** kết nối.
 
 Mọi lỗi khi ghi log đều bị nuốt và chỉ ghi ra file, không ném ra ngoài.
 
@@ -495,12 +496,20 @@ Mọi lỗi khi ghi log đều bị nuốt và chỉ ghi ra file, không ném ra
 public class AuditService {
     private static final Logger AUDIT = LoggerFactory.getLogger("AUDIT");
     private final AuditLogRepository repo;
-    private final TransactionTemplate txNew;
+    private final TransactionTemplate tx;
+    /** Một luồng, hàng đợi 10 000 bản ghi: đầy thì bỏ bản ghi DB (file log đã có), không chặn request. */
+    private final ThreadPoolExecutor writer = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(10_000), r -> { Thread t = new Thread(r, "audit-writer"); t.setDaemon(true); return t; });
 
     public AuditService(AuditLogRepository repo, PlatformTransactionManager tm) {
         this.repo = repo;
-        this.txNew = new TransactionTemplate(tm);
-        this.txNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.tx = new TransactionTemplate(tm);        // luồng ghi không có transaction nào khác → giao dịch riêng
+    }
+
+    @PreDestroy
+    void shutdown() throws InterruptedException {
+        writer.shutdown();                             // ghi nốt hàng đợi khi tắt app
+        writer.awaitTermination(5, TimeUnit.SECONDS);
     }
 
     public void success(AuditAction a, User actor, String targetType, Long targetId, String details) {
@@ -538,9 +547,15 @@ public class AuditService {
                 e.getAction(), e.getResult(), e.getActorId(), e.getActorEmail(),
                 e.getTargetType(), e.getTargetId(), e.getErrorCode(), e.getIp(), e.getDetails());
         try {
-            txNew.executeWithoutResult(s -> repo.save(e));
-        } catch (Exception ex) {
-            AUDIT.error("audit_db_write_failed action={}", e.getAction(), ex);
+            writer.execute(() -> {                     // IP/User-Agent đã lấy ở build() trên luồng request
+                try {
+                    tx.executeWithoutResult(s -> repo.save(e));
+                } catch (Exception ex) {
+                    AUDIT.error("audit_db_write_failed action={}", e.getAction(), ex);
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            AUDIT.error("audit_db_queue_full action={}", e.getAction());   // nội dung đã nằm trong audit.log
         }
     }
 
@@ -636,7 +651,7 @@ Controller truyền `userDetails.getUser()` (đối tượng `User`) xuống ser
 
 `GET /api/admin/audit-logs?action=&page=0&size=20` → `PageResponse<AuditLogResponse>` (đã nằm dưới `/api/admin/**` nên chỉ ADMIN gọi được). Ở Flutter, thêm một tab “Nhật ký” trong `admin_home_screen.dart`.
 
-**Kiểm tra Phase 2:** đăng nhập sai 1 lần → có dòng `LOGIN_FAILED` trong `logs/audit.log` và bảng `audit_logs`; đặt vé, check-in → có `BOOKING_CREATED`, `CHECKIN_SUCCESS`; chạy R1–R14.
+**Kiểm tra Phase 2:** đăng nhập sai 1 lần → có dòng `LOGIN_FAILED` trong `logs/audit.log` và bảng `audit_logs` (bản ghi DB là bất đồng bộ: trong test dùng Awaitility – `org.awaitility:awaitility`, phiên bản do Spring Boot quản lý – chờ tối đa vài giây); với pool nhỏ (`spring.datasource.hikari.maximum-pool-size=2`) gửi 10 request đặt vé lỗi song song → không request nào chờ tới `connection-timeout`; đặt vé, check-in → có `BOOKING_CREATED`, `CHECKIN_SUCCESS`; chạy R1–R14.
 
 ---
 
@@ -660,7 +675,7 @@ public UserDetails updatePassword(UserDetails details, String newEncodedPassword
     // theo đúng hash login vừa xác thực (details.getPassword()). Nếu mật khẩu vừa được đổi/xoay sau bước kiểm tra
     // nhưng trước bước nâng cấp, UPDATE không khớp dòng nào → KHÔNG ghi đè mật khẩu mới bằng mật khẩu cũ,
     // và hủy lần đăng nhập này (AuthService bắt AuthenticationException → 401 + audit LOGIN_FAILED).
-    if (userRepository.upgradePasswordHash(u.getId(), details.getPassword(), newEncodedPassword) == 0) {
+    if (userRepository.replacePasswordIfUnchanged(u.getId(), details.getPassword(), newEncodedPassword) == 0) {
         throw new BadCredentialsException("Mật khẩu vừa thay đổi");
     }
     // Trả về đúng trạng thái đã lưu để token phát hành sau đó mang dấu vân tay của hash mới
@@ -674,7 +689,7 @@ public UserDetails updatePassword(UserDetails details, String newEncodedPassword
 @Transactional
 @Modifying(clearAutomatically = true, flushAutomatically = true)
 @Query("UPDATE User u SET u.password = :newHash WHERE u.id = :id AND u.password = :oldHash")
-int upgradePasswordHash(@Param("id") Long id, @Param("oldHash") String oldHash, @Param("newHash") String newHash);
+int replacePasswordIfUnchanged(@Param("id") Long id, @Param("oldHash") String oldHash, @Param("newHash") String newHash);
 ```
 
 Test: đổi hash trong DB giữa lúc `loadUserByUsername` và `updatePassword` (mock/spy service) → đăng nhập trả 401 và DB vẫn giữ hash mới.
@@ -777,7 +792,23 @@ public ResponseEntity<Void> logout(@AuthenticationPrincipal CustomUserDetails me
 
 **f) Đổi mật khẩu** (để thay `admin123` và cho người dùng tự đổi):
 
-`PUT /api/users/me/password` với body `{currentPassword, newPassword}`. Xử lý: kiểm tra `passwordEncoder.matches`, sai thì `WRONG_PASSWORD`; kiểm tra policy, không đạt thì `WEAK_PASSWORD`; lưu hash mới **qua `userRepository.updatePassword`** (không `save()`); tăng `tokenVersion`; trả về `{ "token": "<token mới>" }` để app giữ phiên hiện tại.
+`PUT /api/users/me/password` với body `{currentPassword, newPassword}`. Xử lý trong **một** `@Transactional`:
+
+```java
+User u = userRepository.findById(me.getId()).orElseThrow();
+String verifiedHash = u.getPassword();
+if (!passwordEncoder.matches(req.getCurrentPassword(), verifiedHash)) throw new AppException(ErrorCode.WRONG_PASSWORD);
+PasswordPolicy.validateNew(req.getNewPassword());                       // WEAK_PASSWORD (gồm giới hạn 72 byte)
+// CÓ ĐIỀU KIỆN theo hash vừa xác thực: hai request đổi mật khẩu song song không thể cùng "thành công"
+// rồi request sau ghi đè âm thầm request trước – request thua nhận WRONG_PASSWORD (mật khẩu hiện tại đã khác).
+if (userRepository.replacePasswordIfUnchanged(u.getId(), verifiedHash, passwordEncoder.encode(req.getNewPassword())) == 0)
+    throw new AppException(ErrorCode.WRONG_PASSWORD);
+userRepository.bumpTokenVersion(u.getId());                             // cùng giao dịch: đổi mật khẩu ⇒ thu hồi mọi phiên cũ
+User fresh = userRepository.findById(u.getId()).orElseThrow();         // hash + tokenVersion mới
+return Map.of("token", jwtUtil.generateToken(new CustomUserDetails(fresh)));   // app giữ phiên hiện tại
+```
+
+Không dùng `updatePassword` (không điều kiện) hay `save()` ở đây.
 
 ### 3.3 Đăng nhập: chống dò email + tài khoản admin mặc định
 
@@ -937,7 +968,7 @@ public class EventAccessService {
 |---|---|
 | `OrganizerService.getMyEvents` | `findAll()` → `staffRepo.findEventsOfStaff(me.getId())` |
 | `OrganizerService.getEventAttendees` | gọi `assertCanOperate(eventId, me)` ở dòng đầu |
-| `TicketService.verifyTicket` | gọi `assertCanOperate(eventId, me)` **trước** khi tra vé (tránh lộ vé có tồn tại hay không) |
+| `TicketService.verifyTicket` | gọi `assertCanOperate(eventId, me)` **trước** khi tra vé, rồi tra vé **trong phạm vi sự kiện đó**: `ticketRepository.findByTicketCodeAndBooking_Event_Id(code, eventId)`; không thấy → `TICKET_NOT_FOUND` – vé của sự kiện khác và vé không tồn tại cho **cùng** một kết quả (không lộ vé có tồn tại hay không) |
 | `CheckInService` (cả 2 hàm) | như trên (sẽ gom ở Phase 5) |
 | `EventService.deleteEvent` | gọi `staffRepo.deleteByEventId(id)` trước khi xóa sự kiện |
 
@@ -947,7 +978,7 @@ public class EventAccessService {
   - Khi **tạo** sự kiện: nếu `staffIds == null` thì gán tất cả ORGANIZER đang hoạt động (giữ hành vi cũ). Nếu có thì chỉ gán những người được chọn. Mỗi id phải là user role ORGANIZER, nếu không thì trả `VALIDATION_ERROR`.
   - Khi **sửa**: `null` thì giữ nguyên; có giá trị thì thay toàn bộ danh sách.
 - Thêm `GET /api/admin/events/{id}/staff` → `List<Long>` để form sửa điền sẵn.
-- Flutter (`admin_home_screen.dart`, form tạo/sửa sự kiện): thêm ô chọn nhiều organizer (lấy danh sách từ `/api/admin/users` lọc role `ORGANIZER`) và gửi `staffIds`. Nếu không chọn thì không gửi field.
+- Flutter (`admin_home_screen.dart`, form tạo/sửa sự kiện): thêm ô chọn nhiều organizer (lấy danh sách từ `/api/admin/users` lọc role `ORGANIZER`) và gửi `staffIds`. **Tạo:** không chọn ai thì không gửi field (gán tất cả – hành vi cũ). **Sửa:** chỉ bỏ field khi admin **không đụng** tới danh sách (giữ nguyên); admin bỏ chọn hết → gửi **`staffIds: []`** (thu hồi toàn bộ) – nếu bỏ field, server hiểu là “giữ nguyên” và organizer cũ vẫn còn quyền. Test: sửa sự kiện, bỏ organizer cuối cùng → `GET /api/admin/events/{id}/staff` trả `[]` và organizer đó nhận 403 khi quét vé.
 
 > Lưu ý hành vi mới: organizer **tạo sau** khi sự kiện đã có sẽ không tự động được gán. Admin cần gán qua form sửa sự kiện.
 
@@ -1266,12 +1297,14 @@ public class TicketGate {
     public Admitted inspect(String raw, Long eventId, User operator) {
         access.assertCanOperate(eventId, operator);                       // IDOR
         QrTokenService.Parsed p = qr.parse(raw);
-        Ticket t = ticketRepository.findByTicketCode(p.ticketCode())
+        // Chỉ tra TRONG sự kiện đã được phép: vé sự kiện khác ≡ vé không tồn tại (không lộ thông tin vé)
+        Ticket t = ticketRepository.findByTicketCodeAndBooking_Event_Id(p.ticketCode(), eventId)
                 .orElseThrow(() -> new AppException(ErrorCode.TICKET_NOT_FOUND));
+        // Hủy vé xoay qr_secret → QR động hiển thị TRƯỚC khi hủy không còn khớp chữ ký. Kiểm tra hủy TRƯỚC chữ ký
+        // để cả QR động lẫn mã nhập tay đều nhận TICKET_CANCELLED (người quét đã có quyền với sự kiện này).
+        if (t.getBooking().getStatus() != BookingStatus.CONFIRMED) throw new AppException(ErrorCode.TICKET_CANCELLED);
         qr.verify(p, t);                                                  // chữ ký + hạn QR (Replay)
         Event e = t.getBooking().getEvent();
-        if (!e.getId().equals(eventId)) throw new AppException(ErrorCode.TICKET_WRONG_EVENT);
-        if (t.getBooking().getStatus() != BookingStatus.CONFIRMED) throw new AppException(ErrorCode.TICKET_CANCELLED);
         LocalDateTime now = LocalDateTime.now();
         if (now.isBefore(e.getStartTime().minusHours(openBeforeHours))) throw new AppException(ErrorCode.CHECKIN_TOO_EARLY);
         if (now.isAfter(e.getEndTime().plusHours(closeAfterHours))) throw new AppException(ErrorCode.CHECKIN_CLOSED);
@@ -1448,9 +1481,13 @@ Trong interceptor `api_client.dart`:
 
 ```dart
 onRequest: (options, handler) async {
-  final apiHost = Uri.parse(AppConfig.baseUrl).host;
+  final api = Uri.parse(AppConfig.baseUrl);
+  final u = options.uri;
+  // Cùng ORIGIN: scheme + host + cổng (Uri.port trả cổng mặc định 80/443 khi URL không ghi cổng).
+  // Chỉ so host thì http://<host>:<cổng khác> hay http:// thay cho https:// vẫn nhận được token.
+  final sameOrigin = u.scheme == api.scheme && u.host == api.host && u.port == api.port;
   final token = await storage.read();
-  if (token != null && options.uri.host == apiHost) {
+  if (token != null && sameOrigin) {
     options.headers['Authorization'] = 'Bearer $token';
   }
   handler.next(options);
@@ -1752,15 +1789,21 @@ COMMIT;
 
 **2. Chuyển ảnh cũ ra khỏi gốc `uploads/` (Phase 4)**
 
-Ảnh check-in → `private-uploads/checkins/` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `uploads/events/` (URL `/uploads/events/<file>`). **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → chuẩn hóa đuôi file theo **nội dung** (`.jpg`/`.png` từ magic bytes – bản cũ giữ nguyên đuôi người dùng gửi, kể cả `.JPG`, `.jpeg` hay không đuôi, mà handler mới chỉ nhận đuôi chuẩn) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, qua **file SQL chạy bằng `source` trong một giao dịch** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → **chỉ khi mọi UPDATE thành công** mới xóa bản gốc. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`; file gốc còn sót ở gốc `uploads/` không còn được phục vụ công khai (mục 4.2) và có thể xóa tay sau khi kiểm tra.
+Ảnh check-in → thư mục `app.upload.private-dir` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `<app.upload.dir>/events/` (URL `/uploads/events/<file>`). Hai đường dẫn này được tính **từ thư mục làm việc của tiến trình backend** (`./uploads` khi chạy từ `backend/` là `<repo>\backend\uploads`, chạy từ gốc repo là `<repo>\uploads`) hoặc là giá trị tùy chỉnh trong cấu hình – script nhận chúng **tường minh, dạng tuyệt đối** (`$UploadDir`, `$PrivateDir`) và dừng nếu thư mục nguồn không tồn tại; mỗi file trong DB phải có trong `$UploadDir` thì mới được cập nhật URL. **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → chuẩn hóa đuôi file theo **nội dung** (`.jpg`/`.png` từ magic bytes – bản cũ giữ nguyên đuôi người dùng gửi, kể cả `.JPG`, `.jpeg` hay không đuôi, mà handler mới chỉ nhận đuôi chuẩn) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, qua **file SQL chạy bằng `source` trong một giao dịch** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → **chỉ khi mọi UPDATE thành công** mới xóa bản gốc. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`; file gốc còn sót ở gốc `uploads/` không còn được phục vụ công khai (mục 4.2) và có thể xóa tay sau khi kiểm tra.
 
 ```powershell
 # Một lần: lưu thông tin đăng nhập quản trị (mã hóa) để script không hỏi mật khẩu ở mỗi lệnh
 #   mysql_config_editor set --login-path=eventqr-admin --host=<host> --port=<port> --user=<admin_user> --password
 $ErrorActionPreference = 'Stop'                    # Copy-Item / Get-FileHash lỗi → dừng, không chạy UPDATE
-cd backend
 $db   = '<db>'                                     # tên database trong DB_URL
 $conn = @('--login-path=eventqr-admin', '--protocol=TCP')
+# ĐÚNG thư mục server dùng (tuyệt đối): app.upload.dir và app.upload.private-dir, tính từ thư mục làm việc của backend
+$UploadDir  = '<đường dẫn tuyệt đối của app.upload.dir>'          # vd. D:\EventQR\backend\uploads
+$PrivateDir = '<đường dẫn tuyệt đối của app.upload.private-dir>'  # vd. D:\EventQR\backend\private-uploads\checkins
+foreach ($d in @($UploadDir, $PrivateDir)) {
+  if (-not [System.IO.Path]::IsPathRooted($d)) { throw "Cần đường dẫn tuyệt đối: $d" }
+}
+if (-not (Test-Path -LiteralPath $UploadDir -PathType Container)) { throw "Không thấy thư mục upload: $UploadDir" }
 
 function Move-LegacyUploads([string]$Table, [string]$Column, [string]$DestDir, [string]$NewPrefix) {
   New-Item -ItemType Directory -Force $DestDir | Out-Null
@@ -1772,10 +1815,10 @@ function Move-LegacyUploads([string]$Table, [string]$Column, [string]$DestDir, [
   $renamed = @{}                                                # tên cũ → tên mới (đuôi chuẩn theo NỘI DUNG file)
   foreach ($f in $files) {                                      # 1. SAO CHÉP + kiểm tra (bản gốc giữ nguyên)
     if ($f -notmatch '^[A-Za-z0-9._-]+$') { $bad += "$f (tên file không hợp lệ)"; continue }   # cũng chặn ký tự lạ vào SQL
-    $src = "uploads\$f"
-    if (-not (Test-Path $src)) { $bad += "$f (không có trong uploads)"; continue }
+    $src = Join-Path $UploadDir $f
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { $bad += "$f (không có trong $UploadDir)"; continue }
     # Bản cũ giữ nguyên đuôi người dùng gửi (.JPG, .jpeg, không đuôi…) → chuẩn hóa theo magic bytes
-    $fs = [System.IO.File]::OpenRead((Resolve-Path $src).Path); $h = New-Object byte[] 8; $n = $fs.Read($h, 0, 8); $fs.Close()
+    $fs = [System.IO.File]::OpenRead($src); $h = New-Object byte[] 8; $n = $fs.Read($h, 0, 8); $fs.Close()
     if ($n -ge 8 -and $h[0] -eq 0x89 -and $h[1] -eq 0x50 -and $h[2] -eq 0x4E -and $h[3] -eq 0x47) { $ext = '.png' }
     elseif ($n -ge 3 -and $h[0] -eq 0xFF -and $h[1] -eq 0xD8 -and $h[2] -eq 0xFF) { $ext = '.jpg' }
     else { $bad += "$f (không phải ảnh JPEG/PNG)"; continue }
@@ -1802,11 +1845,11 @@ function Move-LegacyUploads([string]$Table, [string]$Column, [string]$DestDir, [
   return @($renamed.Keys)
 }
 
-$events   = Move-LegacyUploads 'events'    'image_url' 'uploads\events'           '/uploads/events/'
-$checkins = Move-LegacyUploads 'check_ins' 'photo_url' 'private-uploads\checkins' '/api/files/checkins/'
+$events   = Move-LegacyUploads 'events'    'image_url' (Join-Path $UploadDir 'events') '/uploads/events/'
+$checkins = Move-LegacyUploads 'check_ins' 'photo_url' $PrivateDir                  '/api/files/checkins/'
 
 # 3. Chỉ sau khi MỌI UPDATE thành công mới xóa bản gốc của đúng các file đã chuyển
-foreach ($f in @($events) + @($checkins)) { Remove-Item "uploads\$f" }
+foreach ($f in @($events) + @($checkins)) { Remove-Item -LiteralPath (Join-Path $UploadDir $f) }
 ```
 
 **3. Vé cũ (Phase 5):** chạy backend một lần với `--app.migration.harden-tickets=true` (mục 5.6).
