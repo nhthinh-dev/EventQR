@@ -63,7 +63,7 @@
 | R6 | USER hủy vé trong hạn | Vé biến mất khỏi danh sách, slot được trả lại |
 | R7 | ORGANIZER chọn sự kiện → quét QR → xem thông tin → chụp ảnh → xác nhận | Check-in thành công |
 | R8 | Quét lại cùng vé | Báo `TICKET_ALREADY_CHECKED_IN` |
-| R9 | ORGANIZER nhập mã tay | Vẫn hoạt động (khi `allow-manual-code=true`) |
+| R9 | ORGANIZER nhập mã tay | Vẫn hoạt động (khi `allow-manual-code=true`) với vé **chưa có `qr_secret`**; từ Phase 5, vé đã nâng cấp chỉ nhận QR động – nhập tay trả `QR_INVALID` |
 | R10 | ADMIN tạo / sửa / xóa sự kiện, upload ảnh | Thành công |
 | R11 | ADMIN tạo user ORGANIZER, khóa/mở user | Thành công; user bị khóa không đăng nhập được |
 | R12 | ADMIN xem lịch sử check-in (có ảnh) | Hiển thị đủ, ảnh tải được |
@@ -423,9 +423,39 @@ private static String detectExtension(MultipartFile file) {
     }
 }
 
+/**
+ * Magic bytes chỉ xác nhận vài byte đầu: file cụt/hỏng có header đúng vẫn lọt và lưu ảnh không mở được.
+ * Giải mã thật bằng ImageIO, có giới hạn: đọc kích thước từ header TRƯỚC (chặn "bom" kích thước khai báo
+ * 100000×100000 mà không cấp phát gì), coi mọi CẢNH BÁO giải mã là lỗi (JPEG cụt chỉ phát cảnh báo
+ * "Premature end of JPEG file" chứ không ném exception).
+ */
+private static final long MAX_PIXELS = 40_000_000L;
+
+private static boolean decodesCleanly(MultipartFile file, String ext) {
+    try (ImageInputStream in = ImageIO.createImageInputStream(file.getInputStream())) {
+        Iterator<ImageReader> it = ImageIO.getImageReadersByFormatName(".png".equals(ext) ? "png" : "jpeg");
+        if (in == null || !it.hasNext()) return false;
+        ImageReader r = it.next();
+        boolean[] warned = {false};
+        try {
+            r.setInput(in, true, true);
+            r.addIIOReadWarningListener((src, msg) -> warned[0] = true);
+            long px = (long) r.getWidth(0) * r.getHeight(0);
+            if (px <= 0 || px > MAX_PIXELS) return false;
+            return r.read(0) != null && !warned[0];
+        } finally {
+            r.dispose();
+        }
+    } catch (IOException | RuntimeException e) {
+        return false;
+    }
+}
+
 // trong storeFile(...)
 String ext = detectExtension(file);
-if (ext == null) throw new AppException(ErrorCode.INVALID_FILE_TYPE);
+if (ext == null || !decodesCleanly(file, ext)) throw new AppException(ErrorCode.INVALID_FILE_TYPE);
+// Test từ chối: file .txt đổi đuôi .jpg; JPEG/PNG bị cắt nửa (header đúng); JPEG/PNG hỏng ở giữa;
+// PNG khai báo 100000×100000 (đã thử trên JDK 23: cả bốn loại bị từ chối, ảnh hợp lệ được nhận).
 String name = UUID.randomUUID() + ext;               // bỏ hẳn originalFilename
 Path target = dir.resolve(name).normalize();
 if (!target.startsWith(dir)) throw new AppException(ErrorCode.INVALID_FILE_TYPE);
@@ -826,38 +856,54 @@ public class LoginAttemptService {
     private static final int MAX_PER_ACCOUNT_IP = 5;   // 5 lần sai / email+IP / 15 phút
     private static final int MAX_PER_IP = 30;          // 30 lần sai / IP / 15 phút
     private static final Duration WINDOW = Duration.ofMinutes(15);
-    private final Map<String, Deque<Instant>> failures = new ConcurrentHashMap<>();
+
+    /** Một lần thử. pending = BCrypt đang chạy; xong mà sai → pending=false nhưng vẫn được đếm. */
+    private static final class Attempt { final Instant at = Instant.now(); boolean pending = true; }
+    /** Suất đã đặt của MỘT request – trả về cho AuthService để tất toán đúng suất đó. */
+    public record Reservation(String accountKey, String ipKey, Attempt attempt) {}
+
+    private final Map<String, Deque<Attempt>> attempts = new HashMap<>();   // mọi truy cập đều trong synchronized
 
     /**
      * ĐẶT CHỖ nguyên tử một lần thử TRƯỚC khi chạy BCrypt: kiểm tra hạn mức và ghi nhận trong cùng một khóa,
-     * nên N request song song cùng email+IP không thể cùng lọt qua bước kiểm tra. false → trả 429.
-     * Lần thử sai không cần ghi thêm gì: suất đã đặt chỗ chính là lần sai đó.
+     * nên N request song song cùng email+IP không thể cùng lọt qua bước kiểm tra. empty → trả 429.
      */
-    public synchronized boolean tryAcquire(String email, String ip) {
+    public synchronized Optional<Reservation> tryAcquire(String email, String ip) {
         String a = "A:" + email + "|" + ip, i = "I:" + ip;
-        if (count(a) >= MAX_PER_ACCOUNT_IP || count(i) >= MAX_PER_IP) return false;
-        add(a); add(i);
-        return true;
-    }
-    /** Đăng nhập đúng: xóa bộ đếm của cặp email+IP và hoàn lại suất vừa đặt cho IP. */
-    public synchronized void onSuccess(String email, String ip) {
-        failures.remove("A:" + email + "|" + ip);
-        Deque<Instant> q = failures.get("I:" + ip);
-        if (q != null) q.pollLast();
+        if (count(a) >= MAX_PER_ACCOUNT_IP || count(i) >= MAX_PER_IP) return Optional.empty();
+        Attempt t = new Attempt();
+        queue(a).addLast(t);
+        queue(i).addLast(t);                                    // CÙNG đối tượng ở cả hai hàng đợi
+        return Optional.of(new Reservation(a, i, t));
     }
 
-    private void add(String k) { failures.computeIfAbsent(k, x -> new ConcurrentLinkedDeque<>()).addLast(Instant.now()); }
+    /** Sai mật khẩu / tài khoản khóa / lỗi khác: suất được giữ lại như một lần sai. */
+    public synchronized void onFailure(Reservation r) { r.attempt().pending = false; }
+
+    /**
+     * Đăng nhập đúng: hoàn lại CHÍNH suất của request này (so theo đối tượng, không pollLast – có thể là suất của
+     * request khác), và xóa các lần sai ĐÃ XONG của cặp email+IP. Các lần thử khác còn đang chạy BCrypt vẫn được
+     * giữ, nên một lần đăng nhập đúng xen giữa không mở thêm chỗ cho chúng.
+     */
+    public synchronized void onSuccess(Reservation r) {
+        Deque<Attempt> ip = attempts.get(r.ipKey());
+        if (ip != null) ip.removeIf(x -> x == r.attempt());
+        Deque<Attempt> acc = attempts.get(r.accountKey());
+        if (acc != null) acc.removeIf(x -> x == r.attempt() || !x.pending);
+    }
+
+    private Deque<Attempt> queue(String k) { return attempts.computeIfAbsent(k, x -> new ArrayDeque<>()); }
     private int count(String k) {
-        Deque<Instant> q = failures.get(k);
+        Deque<Attempt> q = attempts.get(k);
         if (q == null) return 0;
         Instant limit = Instant.now().minus(WINDOW);
-        while (!q.isEmpty() && q.peekFirst().isBefore(limit)) q.pollFirst();
+        while (!q.isEmpty() && q.peekFirst().at.isBefore(limit)) q.pollFirst();
         return q.size();
     }
 
-    /** Cùng khóa với tryAcquire/onSuccess: nếu không, cleanup có thể xóa một deque ngay sau khi tryAcquire vừa đặt chỗ vào đó. */
+    /** Cùng khóa với tryAcquire/onSuccess/onFailure: không thể xóa một hàng đợi vừa được đặt chỗ vào. */
     @Scheduled(fixedRate = 600_000)
-    public synchronized void cleanup() { failures.keySet().removeIf(k -> count(k) == 0); }
+    public synchronized void cleanup() { attempts.keySet().removeIf(k -> count(k) == 0); }
 }
 ```
 
@@ -869,10 +915,12 @@ Thêm `@EnableScheduling` vào `EventQrApplication`. Khóa theo **cặp email+IP
 public AuthResponse login(LoginRequest req) {
     String email = req.getEmail().trim().toLowerCase();
     String ip = currentIp();
-    if (!attempts.tryAcquire(email, ip)) {                 // đặt chỗ nguyên tử TRƯỚC BCrypt
+    LoginAttemptService.Reservation slot = attempts.tryAcquire(email, ip).orElse(null);   // đặt chỗ TRƯỚC BCrypt
+    if (slot == null) {
         audit.failure(AuditAction.LOGIN_RATE_LIMITED, null, email, "USER", null, "TOO_MANY_ATTEMPTS", null);
         throw new AppException(ErrorCode.TOO_MANY_ATTEMPTS);
     }
+    boolean succeeded = false;
     try {
         Authentication auth = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(email, req.getPassword()));
@@ -882,14 +930,16 @@ public AuthResponse login(LoginRequest req) {
             audit.failure(AuditAction.LOGIN_LOCKED, user, null, "USER", user.getId(), "ACCOUNT_LOCKED", null);
             throw new AppException(ErrorCode.ACCOUNT_LOCKED);
         }
-        attempts.onSuccess(email, ip);
+        attempts.onSuccess(slot);
+        succeeded = true;
         audit.success(AuditAction.LOGIN_SUCCESS, user, "USER", user.getId(), null);
         return AuthResponse.builder().token(jwtUtil.generateToken(principal)).role(user.getRole())   // JwtUtil nhận CustomUserDetails
                 .userId(user.getId()).name(user.getName()).email(user.getEmail()).build();
     } catch (AuthenticationException e) {
-        // không cần ghi thêm: suất đã đặt chỗ ở tryAcquire chính là lần sai này
         audit.failure(AuditAction.LOGIN_FAILED, null, email, "USER", null, "INVALID_CREDENTIALS", null);
         throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+    } finally {
+        if (!succeeded) attempts.onFailure(slot);           // mọi đường không thành công đều tính là một lần sai
     }
 }
 ```
@@ -909,6 +959,7 @@ public AuthResponse login(LoginRequest req) {
 - Sai mật khẩu 6 lần → 429.
 - `POST /api/auth/logout` không token hoặc token hết hạn → **401** (không phải 500).
 - 10 request sai mật khẩu **song song** cùng email+IP → đúng 5 lần kiểm tra BCrypt, 5 request còn lại 429 (test đồng thời bằng `ExecutorService` + `CountDownLatch`).
+- Unit test `LoginAttemptService`: 4 suất đang chạy + 1 đăng nhập đúng xen giữa → `tryAcquire` thứ 6 vẫn bị từ chối cho tới khi các suất kia tất toán; `onSuccess` chỉ gỡ đúng suất của nó khỏi hàng đợi IP.
 - Trong DB, hash của user vừa đăng nhập bắt đầu bằng `$2a$12$`.
 
 ---
@@ -1004,32 +1055,56 @@ public class EventAccessService {
        //    (không phân biệt hoa/thường + nhận .jpeg: bản cũ giữ nguyên đuôi file người dùng gửi, vd. .JPG/.jpeg)
        //  - checkInRepository.findByPhotoUrl("/api/files/checkins/" + filename) → không có thì FILE_NOT_FOUND
        //  - eventAccess.assertCanOperate(eventId của check-in đó, me)
-       //  - trả Resource kèm Content-Type theo đuôi (jpg/jpeg → image/jpeg, png → image/png), Cache-Control: private, max-age=300
+       //  - trả Resource kèm Content-Type theo đuôi (jpg/jpeg → image/jpeg, png → image/png), Cache-Control: no-store (quyền có thể bị thu hồi bất kỳ lúc nào – không để thiết bị/proxy giữ bản sao)
    }
    ```
 3. Di chuyển ảnh cũ (cả ảnh check-in lẫn ảnh sự kiện) và cập nhật URL theo **Phụ lục B, mục 2** – chạy khi backend đang dừng, **trước** khi khởi động bản Phase 4 (bản này không còn phục vụ gốc `/uploads/`).
 4. Flutter: tạo widget `AuthNetworkImage` gắn header `Authorization`, dùng thay `Image.network` **chỉ ở 4 chỗ hiển thị `photoUrl`**: `admin_home_screen.dart` (2 chỗ) và `organizer_history_screen.dart` (2 chỗ). Ảnh sự kiện giữ nguyên.
    ```dart
-   class AuthNetworkImage extends ConsumerWidget {
+   /// Ảnh check-in là ảnh RIÊNG TƯ: mỗi lần hiển thị đều gọi lại API (server kiểm tra quyền lại – organizer bị gỡ
+   /// khỏi sự kiện nhận 403). KHÔNG dùng Image.network/NetworkImage: khóa ImageCache của nó không gồm header
+   /// Authorization, nên ảnh đã xem vẫn hiện lại từ cache sau khi mất quyền. Đi qua Dio của app → cùng kiểm tra
+   /// origin và không theo redirect (6.3).
+   class AuthNetworkImage extends ConsumerStatefulWidget {
      final String path; final double? width; final double? height; final BoxFit? fit;
      const AuthNetworkImage(this.path, {super.key, this.width, this.height, this.fit});
 
      @override
-     Widget build(BuildContext context, WidgetRef ref) {
-       return FutureBuilder<String?>(
-         future: ref.read(tokenStorageProvider).read(),
-         builder: (context, snap) {
-           if (snap.connectionState != ConnectionState.done) {
-             return SizedBox(width: width, height: height,
-                 child: const Center(child: CircularProgressIndicator(strokeWidth: 2)));
-           }
-           return Image.network('${AppConfig.baseUrl}$path',
-               headers: {'Authorization': 'Bearer ${snap.data}'},
-               width: width, height: height, fit: fit,
-               errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
-         },
-       );
+     ConsumerState<AuthNetworkImage> createState() => _AuthNetworkImageState();
+   }
+
+   class _AuthNetworkImageState extends ConsumerState<AuthNetworkImage> {
+     late Future<Uint8List> _bytes;
+
+     @override
+     void initState() { super.initState(); _bytes = _load(); }
+
+     @override
+     void didUpdateWidget(AuthNetworkImage old) {
+       super.didUpdateWidget(old);
+       if (old.path != widget.path) _bytes = _load();
      }
+
+     Future<Uint8List> _load() async {
+       final res = await ref.read(dioProvider).get<List<int>>(widget.path,
+           options: Options(responseType: ResponseType.bytes));
+       return Uint8List.fromList(res.data!);
+     }
+
+     @override
+     Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+           future: _bytes,
+           builder: (context, snap) {
+             if (snap.hasError) return const Icon(Icons.broken_image);
+             if (!snap.hasData) {
+               return SizedBox(width: widget.width, height: widget.height,
+                   child: const Center(child: CircularProgressIndicator(strokeWidth: 2)));
+             }
+             // MemoryImage so khóa cache theo ĐỐI TƯỢNG bytes → mỗi lần tải là một mục mới, không dùng lại ảnh cũ
+             return Image.memory(snap.data!, width: widget.width, height: widget.height, fit: widget.fit,
+                 gaplessPlayback: true, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
+           },
+         );
    }
    ```
 
@@ -1196,7 +1271,12 @@ public class QrTokenService {
     }
 
     public void verify(Parsed parsed, Ticket ticket) {
-        if (parsed.manual()) return;
+        if (parsed.manual()) {
+            // Mã tĩnh chỉ là đường tương thích cho vé CŨ chưa có qr_secret. Vé đã nâng cấp phải quét QR động:
+            // mã tĩnh nằm sẵn trong QR động, nếu chấp nhận nó thì QR hết hạn/ảnh chụp màn hình vẫn dùng được.
+            if (ticket.getQrSecret() != null) throw new AppException(ErrorCode.QR_INVALID);
+            return;
+        }
         String[] p = parsed.raw().split("\\.");
         long window;
         try { window = Long.parseLong(p[2]); } catch (NumberFormatException e) { throw new AppException(ErrorCode.QR_INVALID); }
@@ -1418,10 +1498,11 @@ Chạy một lần với `--app.migration.harden-tickets=true`, sau đó tắt. 
 
 ### 5.7 Siết chặt sau khi mọi người đã cập nhật app
 
-Khi tất cả thiết bị đã dùng app có QR động, cân nhắc đặt `app.checkin.allow-manual-code=false` (chặn hẳn đường QR tĩnh/nhập tay). Nếu vẫn giữ nhập tay cho trường hợp điện thoại khách hết pin, mọi lần nhập tay đều đã được ghi `CHECKIN_SUCCESS manual=true` để hậu kiểm.
+Khi tất cả thiết bị đã dùng app có QR động, cân nhắc đặt `app.checkin.allow-manual-code=false` (chặn hẳn đường QR tĩnh/nhập tay). Sau mục 5.6 mọi vé đều có `qr_secret`, nên nhập tay đã tự hết tác dụng: mã tĩnh **không bao giờ** thay được QR động của vé đã nâng cấp. Khách hết pin → đăng nhập tài khoản của mình trên một điện thoại khác để mở QR động (vé luôn lấy từ server). Mọi lần nhập tay với vé cũ đều được ghi `CHECKIN_SUCCESS manual=true` để hậu kiểm.
 
 **Kiểm tra Phase 5:** R1–R14 và thêm các ca sau.
 - Chụp màn hình QR, đợi hơn 4 phút rồi quét → `QR_EXPIRED`.
+- Nhập tay mã vé (phần `ticketCode` trong QR động) của vé đã có `qr_secret` → `QR_INVALID`.
 - Sửa 1 ký tự trong chuỗi QR → `QR_INVALID`.
 - Hai máy quét cùng lúc 1 vé → đúng 1 máy thành công.
 - Hủy vé rồi quét → `TICKET_CANCELLED`.
@@ -1477,7 +1558,19 @@ android:dataExtractionRules="@xml/data_extraction_rules"
 
 ### 6.3 Chỉ gắn token khi gọi đúng server
 
-Trong interceptor `api_client.dart`:
+Trong `api_client.dart`: **tắt tự theo redirect** – interceptor chỉ chạy cho URL ban đầu, còn `HttpClient` của Dart khi tự theo redirect sẽ chuyển tiếp cả header `Authorization` (kể cả sang cùng host khác cổng) mà không qua kiểm tra origin. API của app không dùng redirect, nên 3xx được coi là lỗi:
+
+```dart
+final dio = Dio(BaseOptions(
+  baseUrl: AppConfig.baseUrl,
+  followRedirects: false,                              // không bao giờ mang token theo redirect
+  maxRedirects: 0,
+  validateStatus: (s) => s != null && s >= 200 && s < 300,
+  // ... connectTimeout / receiveTimeout / headers như cũ
+));
+```
+
+Interceptor:
 
 ```dart
 onRequest: (options, handler) async {
@@ -1493,6 +1586,8 @@ onRequest: (options, handler) async {
   handler.next(options);
 },
 ```
+
+Test: server giả trả `302 Location: http://<cùng host>:<cổng khác>/` → request lỗi, server ở cổng kia **không** nhận được header `Authorization`.
 
 ### 6.4 Vòng đời token
 
@@ -1731,7 +1826,7 @@ void onlyOneConcurrentCheckInSucceeds() throws Exception {
 | `app.upload.private-dir` | `./private-uploads/checkins` | Ảnh check-in (cần đăng nhập + quyền) |
 | `app.qr.max-past-steps` | `6` | QR còn hiệu lực trong khoảng 3 phút |
 | `app.qr.max-future-steps` | `2` | Bù lệch đồng hồ điện thoại |
-| `app.checkin.allow-manual-code` | `true` | Cho nhập mã tay / QR tĩnh cũ |
+| `app.checkin.allow-manual-code` | `true` | Cho nhập mã tay / QR tĩnh cũ – **chỉ** với vé chưa có `qr_secret` |
 | `app.checkin.open-before-hours` | `4` | Mở soát vé trước giờ bắt đầu |
 | `app.checkin.close-after-hours` | `0` | Đóng soát vé sau giờ kết thúc |
 | `app.migration.harden-tickets` | `false` | Bật 1 lần để cấp `qrSecret` và đổi mã vé yếu |
