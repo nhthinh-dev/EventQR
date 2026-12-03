@@ -107,15 +107,26 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - *Lưu ý: Ở profile mặc định `dev`, không cần tạo trước cơ sở dữ liệu – cờ `createDatabaseIfNotExist=true` tự tạo `event_ticket_db`.*
    - *Chỉ bật **một** profile: `prod` không được bật cùng `dev`/`test` (kể cả qua `spring.profiles.default`) (cấu hình demo của dev sẽ không bị ghi đè) – app dừng ngay khi khởi động.*
    - *Các lệnh `mysql`/`mysqldump` dưới đây dùng `--protocol=TCP` để đi đúng host/port trong `DB_URL` (trên Unix, `-h localhost` mặc định đi qua Unix socket và **bỏ qua** `-P`, có thể trúng nhầm instance khác).*
+   - *Tạo lược đồ, sao lưu và nâng cấp dùng **tài khoản quản trị MySQL** (`<admin_user>`, vd. `root` sau khi đã đổi mật khẩu) – **không** dùng `eventqr_app`: tài khoản app ở prod chỉ có quyền đọc/ghi dữ liệu (không `CREATE`/`ALTER`), và `mysqldump` từ MySQL 8.0.21 cần quyền toàn cục `PROCESS`. Chạy các lệnh từ **thư mục gốc repo**.*
    - *Profile `prod` (`SPRING_PROFILES_ACTIVE=prod`) dùng `ddl-auto=validate`: trước lần khởi động đầu tiên phải tạo database **đúng host/tên trong `DB_URL`** rồi nạp lược đồ vào chính database đó:*
      ```bash
-     mysql --protocol=TCP -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-     mysql --protocol=TCP -h <host> -P <port> -u <user> -p <db> < backend/schema.sql
+     mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+     mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/schema.sql"
      ```
-   - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`; cột thời gian `DATETIME` → `DATETIME(6)`): sao lưu rồi chạy script idempotent, không mất dữ liệu:*
+   - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`; cột thời gian `DATETIME` → `DATETIME(6)`): sao lưu rồi chạy script idempotent, không mất dữ liệu. Script nâng cấp **chỉ chạy khi bản sao lưu thành công** (mã thoát 0 và file khác rỗng). File sao lưu nằm **ngoài thư mục repo** vì chứa dữ liệu cá nhân và hash mật khẩu:*
      ```bash
-     mysqldump --protocol=TCP -h <host> -P <port> -u <user> -p <db> > ~/eventqr-backup.sql   # NGOÀI thư mục repo: file chứa dữ liệu cá nhân + hash mật khẩu
-     mysql --protocol=TCP -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
+     # bash
+     mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces \
+               --result-file="$HOME/eventqr-backup.sql" <db> \
+       && test -s "$HOME/eventqr-backup.sql" \
+       && mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
+     ```
+     ```powershell
+     # PowerShell (dùng --result-file thay cho ">" để không bị đổi mã hóa file)
+     mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$HOME\eventqr-backup.sql" <db>
+     if ($LASTEXITCODE -eq 0 -and (Get-Item "$HOME\eventqr-backup.sql").Length -gt 0) {
+       mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
+     } else { Write-Error "Sao lưu thất bại – KHÔNG chạy nâng cấp" }
      ```
    - *Profile `prod` không tự tạo admin với mật khẩu mặc định: **bắt buộc** đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên trên DB mới – thiếu thì app dừng lại (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
    - *Nâng cấp DB cũ lên `prod` (admin còn dùng `admin123`): app sẽ từ chối khởi động cho tới khi xoay mật khẩu. **Dừng hết các instance bản cũ trước khi xoay** (không nâng cấp cuốn chiếu qua thay đổi này): bản cũ vẫn ghi cả cột `password` khi lưu hồ sơ nên có thể ghi đè lại mật khẩu demo sau khi đã xoay. Sau đó khởi động **một lần** (mọi phiên đăng nhập cũ của tài khoản đó tự hết hiệu lực) với `ADMIN_EMAIL=<email admin đó>`, `ADMIN_INITIAL_PASSWORD=<mật khẩu mới>` và `ADMIN_RESET_PASSWORD=true` (lặp lại cho từng admin còn dùng mật khẩu demo, kể cả tài khoản đang bị khóa; xoay mật khẩu luôn cần `ADMIN_INITIAL_PASSWORD` tường minh, kể cả ở `dev`), sau đó gỡ `ADMIN_RESET_PASSWORD` khỏi cấu hình.*

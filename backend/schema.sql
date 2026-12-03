@@ -11,8 +11,9 @@
 --  và EventService kiểm tra end_time > start_time ở đúng độ chính xác này.
 --
 --  Script KHÔNG tự chọn database: chạy vào đúng database mà DB_URL trỏ tới, ví dụ
---    mysql --protocol=TCP -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
---    mysql --protocol=TCP -h <host> -P <port> -u <user> -p <db> < schema.sql
+--    mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+--    mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/schema.sql"
+--  (<admin_user> = tài khoản quản trị MySQL có quyền CREATE; chạy từ thư mục gốc repo)
 -- =====================================================================
 
 -- 1. Người dùng (USER / ORGANIZER / ADMIN)

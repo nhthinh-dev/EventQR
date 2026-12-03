@@ -10,10 +10,14 @@
 --  * Idempotent: chạy lại nhiều lần không lỗi (cột đã có thì bỏ qua).
 --  * Không cần DELIMITER / stored procedure → chạy được bằng mysql CLI,
 --    MySQL Workbench hoặc DBeaver.
---  * SAO LƯU TRƯỚC, ra NGOÀI thư mục repo (dump chứa dữ liệu cá nhân + hash mật khẩu):
---      mysqldump --protocol=TCP -h <host> -P <port> -u <user> -p <db> > ~/eventqr-backup.sql
+--  * Dùng tài khoản QUẢN TRỊ MySQL (<admin_user>): cần ALTER, và mysqldump (8.0.21+) cần PROCESS.
+--  * SAO LƯU TRƯỚC, ra NGOÀI thư mục repo (dump chứa dữ liệu cá nhân + hash mật khẩu), và chỉ nâng cấp
+--    khi sao lưu thành công (xem README – có bản bash và PowerShell):
+--      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces
+--                --result-file="$HOME/eventqr-backup.sql" <db> && test -s "$HOME/eventqr-backup.sql" && <lệnh dưới>
+--  * Mọi lệnh chạy từ thư mục gốc repo.
 --  * Chạy vào đúng database mà DB_URL trỏ tới:
---      mysql --protocol=TCP -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
+--      mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
 -- =====================================================================
 
 -- users.phone
