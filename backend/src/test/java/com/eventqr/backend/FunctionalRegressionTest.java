@@ -2,10 +2,7 @@ package com.eventqr.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -19,9 +16,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Bộ test hồi quy cho các luồng nghiệp vụ hiện có (R1–R13 trong KE_HOACH_BAO_MAT.md).
  * Mọi Phase bảo mật phải giữ bộ test này xanh.
  */
-@SpringBootTest
-@AutoConfigureMockMvc
-@ActiveProfiles("test")
 class FunctionalRegressionTest extends RegressionTestSupport {
 
     @Test

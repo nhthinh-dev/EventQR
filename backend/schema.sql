@@ -1,19 +1,32 @@
--- Tạo database nếu chưa có và chọn để sử dụng
+-- =====================================================================
+--  EventQR – lược đồ CSDL đầy đủ (khớp với các @Entity hiện tại).
+--
+--  Dùng cho:
+--    * Khởi tạo DB mới cho profile "prod" (spring.jpa.hibernate.ddl-auto=validate
+--      KHÔNG tự tạo bảng → phải chạy file này trước khi khởi động lần đầu).
+--    * Đối chiếu khi review thay đổi entity: mỗi lần thêm/sửa cột trong entity
+--      phải cập nhật file này (và script nâng cấp trong KE_HOACH_BAO_MAT.md, Phụ lục B).
+--
+--  Chạy:  mysql -u <user> -p < schema.sql
+-- =====================================================================
 CREATE DATABASE IF NOT EXISTS event_ticket_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE event_ticket_db;
 
--- 1. Bảng users: Lưu người dùng và ban tổ chức
-CREATE TABLE users (
+-- 1. Người dùng (USER / ORGANIZER / ADMIN)
+CREATE TABLE IF NOT EXISTS users (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(100) NOT NULL,
   email VARCHAR(150) NOT NULL UNIQUE,
   password VARCHAR(255) NOT NULL,
   role ENUM('USER','ORGANIZER','ADMIN') NOT NULL DEFAULT 'USER',
+  phone VARCHAR(20) NULL,
+  dob DATE NULL,
+  is_active BIT(1) NULL DEFAULT b'1',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2. Bảng events: Lưu thông tin sự kiện
-CREATE TABLE events (
+-- 2. Sự kiện
+CREATE TABLE IF NOT EXISTS events (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   organizer_id BIGINT NOT NULL,
   title VARCHAR(200) NOT NULL,
@@ -23,6 +36,7 @@ CREATE TABLE events (
   start_time DATETIME NOT NULL,
   end_time DATETIME NOT NULL,
   capacity INT NOT NULL,
+  cancel_deadline_hours INT NOT NULL DEFAULT 72,
   status ENUM('OPEN','CLOSED') NOT NULL DEFAULT 'OPEN',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_events_organizer FOREIGN KEY (organizer_id) REFERENCES users(id),
@@ -30,8 +44,8 @@ CREATE TABLE events (
   CONSTRAINT chk_events_time CHECK (end_time > start_time)
 );
 
--- 3. Bảng bookings: Lưu lịch sử đặt vé của người dùng
-CREATE TABLE bookings (
+-- 3. Đặt vé
+CREATE TABLE IF NOT EXISTS bookings (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   user_id BIGINT NOT NULL,
   event_id BIGINT NOT NULL,
@@ -42,8 +56,8 @@ CREATE TABLE bookings (
   CONSTRAINT uq_bookings_user_event UNIQUE (user_id, event_id)
 );
 
--- 4. Bảng tickets: Vé định danh cấp cho người dùng
-CREATE TABLE tickets (
+-- 4. Vé định danh
+CREATE TABLE IF NOT EXISTS tickets (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   booking_id BIGINT NOT NULL UNIQUE,
   ticket_code VARCHAR(50) NOT NULL UNIQUE,
@@ -53,8 +67,8 @@ CREATE TABLE tickets (
   CONSTRAINT fk_tickets_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
 );
 
--- 5. Bảng check_ins: Lịch sử quét vé tại cổng
-CREATE TABLE check_ins (
+-- 5. Lịch sử check-in
+CREATE TABLE IF NOT EXISTS check_ins (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   ticket_id BIGINT NOT NULL UNIQUE,
   checked_in_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

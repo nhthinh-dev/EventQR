@@ -111,6 +111,14 @@ git rm -r --cached backend/target backend/uploads
 
 `application.properties` vẫn được commit, vì sau bước 0.3 file này không còn chứa secret.
 
+> ⚠️ **Không mất ảnh khi cập nhật máy khác:** trên máy (hoặc server) đang có bản checkout cũ, `git pull` commit này sẽ **xóa** các file trong `backend/uploads/` vốn được git theo dõi, trong khi DB vẫn trỏ tới URL `/uploads/...`. Trước khi pull hãy sao lưu thư mục:
+> ```powershell
+> Copy-Item -Recurse backend\uploads $env:TEMP\eventqr-uploads-backup
+> git pull
+> Copy-Item -Recurse -Force $env:TEMP\eventqr-uploads-backup\* backend\uploads\
+> ```
+> Từ commit này trở đi, `backend/uploads/` bị `.gitignore` nên git không động tới nữa.
+
 > ⚠️ Mật khẩu DB, JWT secret và ảnh check-in vẫn còn trong **lịch sử git**. Vì vậy bước 0.4 (đổi secret) là bắt buộc. Nếu repo đã/đang public, cân nhắc xóa lịch sử bằng `git filter-repo --path backend/uploads --invert-paths` (thao tác ghi đè lịch sử, cần force-push, chỉ làm khi bạn chắc chắn).
 
 ### 0.3 Tách cấu hình, đưa secret ra ngoài

@@ -3,6 +3,10 @@ package com.eventqr.backend;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -19,7 +23,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Tiện ích dùng chung cho các test hồi quy: đăng ký / đăng nhập / tạo sự kiện / đặt vé
  * thông qua API thật (để controller nhận được CustomUserDetails như khi chạy thật).
+ *
+ * <p>Cấu hình test được nạp qua {@link TestPropertySource}: nguồn này có độ ưu tiên CAO HƠN
+ * biến môi trường (SPRING_DATASOURCE_URL...) nên test luôn chạy trên H2 in-memory và
+ * {@code create-drop} không bao giờ chạm vào CSDL thật.</p>
  */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@TestPropertySource(locations = "classpath:application-test.properties")
 public abstract class RegressionTestSupport {
 
     public static final String ADMIN_EMAIL = "admin@gmail.com";

@@ -92,10 +92,13 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
 ### Bước 1: Khởi động Backend (Spring Boot & MySQL)
 
 1. **Khởi động dịch vụ MySQL:** Đảm bảo MySQL đang chạy tại cổng mặc định `3306`.
-2. **Cấu hình mật khẩu Database:**
-   - Mở file: `backend/src/main/resources/application.properties`.
-   - Cập nhật dòng `spring.datasource.password` bằng mật khẩu MySQL trên máy của bạn (Ví dụ: `root`, `123456`,...).
-   - *Lưu ý: Không cần tạo trước cơ sở dữ liệu! Hệ thống đã bật cờ `createDatabaseIfNotExist=true` để tự động tạo database `event_ticket_db`.*
+2. **Cấu hình secret (DB + JWT) – không sửa file được commit:**
+   - Sao chép `backend/secrets.example.properties` thành `backend/secrets.properties` (file này đã nằm trong `.gitignore`).
+   - Điền `DB_USERNAME`, `DB_PASSWORD` (tài khoản MySQL trên máy bạn) và `JWT_SECRET` (sinh bằng `openssl rand -base64 48`).
+   - Hoặc đặt các biến môi trường cùng tên (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, tùy chọn `DB_URL`) thay cho file.
+   - *Lưu ý: Ở profile mặc định `dev`, không cần tạo trước cơ sở dữ liệu – cờ `createDatabaseIfNotExist=true` tự tạo `event_ticket_db`.*
+   - *Profile `prod` (`SPRING_PROFILES_ACTIVE=prod`) dùng `ddl-auto=validate`: phải chạy `mysql -u <user> -p < backend/schema.sql` trước lần khởi động đầu tiên.*
+   - *Ảnh upload (`backend/uploads/`) không còn nằm trong git: khi cập nhật một máy đã có dữ liệu, hãy sao lưu thư mục này trước khi `git pull` rồi chép lại sau đó (xem `KE_HOACH_BAO_MAT.md`, mục 0.2).*
 3. **Chạy Server:**
    Mở Terminal tại thư mục `backend` và chạy lệnh:
    ```bash
