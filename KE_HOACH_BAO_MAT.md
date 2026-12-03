@@ -226,7 +226,8 @@ spring.datasource.url=jdbc:h2:mem:eventqr;MODE=MySQL;DB_CLOSE_DELAY=-1
 spring.datasource.username=sa
 spring.datasource.password=
 spring.jpa.hibernate.ddl-auto=create-drop
-app.jwt.secret=dGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQ=
+# khóa ngẫu nhiên mỗi lần chạy – JwtUtil từ chối mọi khóa đã công khai trong repo
+app.jwt.secret=${random.uuid}${random.uuid}
 app.admin.initial-password=Admin@12345
 ```
 
@@ -259,6 +260,8 @@ class SecurityRegressionTest {
     // Bổ sung dần các ca R1–R13 và các ca bảo mật ở Phase 8.
 }
 ```
+
+**Chốt chặn khởi động (Phase 0):** `JwtUtil` từ chối `JWT_SECRET` < 32 byte hoặc trùng khóa đã công khai (so SHA-256); `ProfileSafetyGuard` (EnvironmentPostProcessor) từ chối bật `prod` cùng `dev`/`test`; `DataSeeder` chặn mọi ADMIN đang hoạt động còn dùng `admin123` ở prod. `EventService` chuẩn hóa `startTime/endTime` về giây (đúng độ chính xác `DATETIME`) trước khi kiểm tra `end > start`.
 
 **Kiểm tra Phase 0:** `mvn spring-boot:run` khởi động được với `secrets.properties`, chạy R1–R14 OK, `git status` không còn `target/`, `uploads/`.
 

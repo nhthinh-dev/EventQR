@@ -57,12 +57,26 @@ public class EventService {
         return EventResponse.from(event, taken);
     }
 
-    @Transactional
-    public EventResponse createEvent(EventRequest request, Long organizerId) {
-        // DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500.
-        if (!request.getEndTime().isAfter(request.getStartTime())) {
+    /**
+     * Cột DATETIME trong schema.sql chỉ lưu đến giây (MySQL còn làm TRÒN phần lẻ) → chuẩn hóa về giây
+     * trước khi so sánh và lưu, để kiểm tra ở service trùng khớp với giá trị thực sự được lưu.
+     */
+    static java.time.LocalDateTime toStoredPrecision(java.time.LocalDateTime time) {
+        return time == null ? null : time.truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    }
+
+    /** DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500. */
+    private static void assertValidTimeRange(java.time.LocalDateTime start, java.time.LocalDateTime end) {
+        if (start == null || end == null || !end.isAfter(start)) {
             throw new AppException(ErrorCode.VALIDATION_ERROR);
         }
+    }
+
+    @Transactional
+    public EventResponse createEvent(EventRequest request, Long organizerId) {
+        java.time.LocalDateTime startTime = toStoredPrecision(request.getStartTime());
+        java.time.LocalDateTime endTime = toStoredPrecision(request.getEndTime());
+        assertValidTimeRange(startTime, endTime);
         User organizer = userRepository.findById(organizerId).orElseThrow(() -> new AppException(ErrorCode.FORBIDDEN));
         
         Event event = Event.builder()
@@ -71,8 +85,8 @@ public class EventService {
                 .description(request.getDescription())
                 .imageUrl(request.getImageUrl())
                 .location(request.getLocation())
-                .startTime(request.getStartTime())
-                .endTime(request.getEndTime())
+                .startTime(startTime)
+                .endTime(endTime)
                 .capacity(request.getCapacity())
                 .cancelDeadlineHours(request.getCancelDeadlineHours() != null ? request.getCancelDeadlineHours() : 72)
                 .status(request.getStatus() != null ? EventStatus.valueOf(request.getStatus().toUpperCase()) : EventStatus.OPEN)
@@ -85,17 +99,16 @@ public class EventService {
     @Transactional
     public EventResponse updateEvent(Long id, EventRequest request, Long organizerId) {
         Event event = eventRepository.findById(id).orElseThrow(() -> new AppException(ErrorCode.EVENT_NOT_FOUND));
-        // DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500.
-        if (!request.getEndTime().isAfter(request.getStartTime())) {
-            throw new AppException(ErrorCode.VALIDATION_ERROR);
-        }
+        java.time.LocalDateTime startTime = toStoredPrecision(request.getStartTime());
+        java.time.LocalDateTime endTime = toStoredPrecision(request.getEndTime());
+        assertValidTimeRange(startTime, endTime);
         
         event.setTitle(request.getTitle());
         event.setDescription(request.getDescription());
         event.setImageUrl(request.getImageUrl());
         event.setLocation(request.getLocation());
-        event.setStartTime(request.getStartTime());
-        event.setEndTime(request.getEndTime());
+        event.setStartTime(startTime);
+        event.setEndTime(endTime);
         event.setCapacity(request.getCapacity());
         if (request.getCancelDeadlineHours() != null) event.setCancelDeadlineHours(request.getCancelDeadlineHours());
         

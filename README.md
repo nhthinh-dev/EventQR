@@ -94,9 +94,10 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
 1. **Khởi động dịch vụ MySQL:** Đảm bảo MySQL đang chạy tại cổng mặc định `3306`.
 2. **Cấu hình secret (DB + JWT) – không sửa file được commit:**
    - Sao chép `backend/secrets.example.properties` thành `backend/secrets.properties` (file này đã nằm trong `.gitignore`).
-   - Điền `DB_USERNAME`, `DB_PASSWORD` (tài khoản MySQL trên máy bạn) và `JWT_SECRET` (sinh bằng `openssl rand -base64 48`).
+   - Điền `DB_USERNAME`, `DB_PASSWORD` (tài khoản MySQL trên máy bạn) và `JWT_SECRET` (sinh bằng `openssl rand -base64 48`). App từ chối khởi động nếu `JWT_SECRET` ngắn hơn 32 byte hoặc trùng một khóa đã công khai trong repo (khóa cũ trong `application.properties`, chuỗi mẫu) – deployment cũ phải sinh khóa mới, mọi token cũ hết hiệu lực.
    - Hoặc đặt các biến môi trường cùng tên (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, tùy chọn `DB_URL`) thay cho file.
    - *Lưu ý: Ở profile mặc định `dev`, không cần tạo trước cơ sở dữ liệu – cờ `createDatabaseIfNotExist=true` tự tạo `event_ticket_db`.*
+   - *Chỉ bật **một** profile: `prod` không được bật cùng `dev`/`test` (cấu hình demo của dev sẽ không bị ghi đè) – app dừng ngay khi khởi động.*
    - *Profile `prod` (`SPRING_PROFILES_ACTIVE=prod`) dùng `ddl-auto=validate`: trước lần khởi động đầu tiên phải tạo database **đúng host/tên trong `DB_URL`** rồi nạp lược đồ vào chính database đó:*
      ```bash
      mysql -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"

@@ -31,6 +31,18 @@ class StartupConfigTest {
         assertThatNoException().isThrownBy(() -> new JwtUtil("x".repeat(32), 86_400_000L));
     }
 
+    @Test
+    void publishedJwtSecretsAreRejected() {
+        for (String published : List.of(
+                "event_ticket_qr_checkin_secret_key_must_be_very_long_32_chars!",
+                "dan_chuoi_base64_48_byte_vao_day",
+                "dGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQ=")) {
+            assertThatThrownBy(() -> new JwtUtil(published, 86_400_000L))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("công khai");
+        }
+    }
+
     /** Cấu hình kiểu prod: không có mật khẩu demo dự phòng. */
     private DataSeeder seeder(UserRepository repo, PasswordEncoder enc, String password,
                               boolean reset, boolean requireBootstrap, boolean forbidDefault) {
@@ -73,6 +85,7 @@ class StartupConfigTest {
     @Test
     void devResetWithoutExplicitPasswordFailsInsteadOfUsingDemoDefault() {
         UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
         User existing = admin(1L, "admin@gmail.com", ENCODER.encode("My-Own-Pass1"), true);
         when(repo.findByEmail(any())).thenReturn(Optional.of(existing));
         assertThatThrownBy(() -> seeder(repo, ENCODER, "", "admin123", true, false, false).run())
@@ -129,8 +142,33 @@ class StartupConfigTest {
     }
 
     @Test
+    void unusedBootstrapEmailOwnedByUserDoesNotBlockWhenAdminExists() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(
+                User.builder().id(2L).email("admin@gmail.com").role(Role.USER).password("x").build()));
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(
+                admin(1L, "ops@example.com", ENCODER.encode("N3w-Strong-Pass"), true)));
+        assertThatNoException().isThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run());
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void resetTargetOwnedByNonAdminFailsLoudly() {
+        UserRepository repo = mock(UserRepository.class);
+        User user = User.builder().id(2L).email("admin@gmail.com").role(Role.USER).password("x").build();
+        when(repo.findByEmail(any())).thenReturn(Optional.of(user));
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "N3w-Strong-Pass", true, true, true).run())
+                .isInstanceOf(IllegalStateException.class);
+        verify(repo, never()).save(any());
+        assertThat(user.getPassword()).isEqualTo("x");
+    }
+
+    @Test
     void legacyDefaultAdminPasswordBlocksProdUntilRotated() {
         UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
         User legacy = admin(1L, "admin@gmail.com", ENCODER.encode("admin123"), true);
         when(repo.findByEmail(any())).thenReturn(Optional.of(legacy));
         when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(legacy));
@@ -147,6 +185,7 @@ class StartupConfigTest {
     @Test
     void anotherActiveAdminOnDemoPasswordBlocksProd() {
         UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
         User configured = admin(1L, "ops@example.com", ENCODER.encode("N3w-Strong-Pass"), true);
         User other = admin(2L, "admin@gmail.com", ENCODER.encode("admin123"), null);
         when(repo.findByEmail(any())).thenReturn(Optional.of(configured));
@@ -159,6 +198,7 @@ class StartupConfigTest {
     @Test
     void disabledAdminOnDemoPasswordDoesNotBlockProd() {
         UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
         User configured = admin(1L, "admin@gmail.com", ENCODER.encode("N3w-Strong-Pass"), true);
         User disabled = admin(2L, "old@example.com", ENCODER.encode("admin123"), false);
         when(repo.findByEmail(any())).thenReturn(Optional.of(configured));

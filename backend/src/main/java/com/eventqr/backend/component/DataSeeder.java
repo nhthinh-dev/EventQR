@@ -24,7 +24,8 @@ import java.util.Optional;
  *       cho tài khoản {@code ADMIN_EMAIL}; không tìm thấy tài khoản đích → dừng khởi động.</li>
  *   <li><b>Chặn mật khẩu demo</b>: {@code forbid-default-password=true} → nếu BẤT KỲ ADMIN đang hoạt động nào
  *       còn dùng "admin123" thì dừng khởi động.</li>
- *   <li>Email cấu hình thuộc tài khoản không phải ADMIN → dừng khởi động. Không bao giờ ghi mật khẩu ra log.</li>
+ *   <li>Khi cần tạo/xoay mà email cấu hình thuộc tài khoản không phải ADMIN → dừng khởi động.
+ *       Không bao giờ ghi mật khẩu ra log.</li>
  * </ul>
  */
 @Slf4j
@@ -68,16 +69,17 @@ public class DataSeeder implements SmartInitializingSingleton {
             throw new IllegalStateException("ADMIN_INITIAL_PASSWORD không được là mật khẩu demo mặc định.");
         }
 
-        Optional<User> target = userRepository.findByEmail(adminEmail);
-        if (target.isPresent() && target.get().getRole() != Role.ADMIN) {
-            throw new IllegalStateException("Email quản trị " + adminEmail + " đã thuộc một tài khoản "
-                    + target.get().getRole() + ". Hãy đặt ADMIN_EMAIL khác hoặc xử lý tài khoản này trước khi khởi động.");
-        }
-
         if (resetPassword) {
-            resetAdminPassword(target);
-        } else if (target.isEmpty() && !userRepository.existsByRole(Role.ADMIN)) {
-            bootstrapAdmin();
+            resetAdminPassword(userRepository.findByEmail(adminEmail));
+        } else if (!userRepository.existsByRole(Role.ADMIN)) {
+            // Chỉ khi thật sự cần tạo admin mới kiểm tra trùng email; nếu đã có admin thì
+            // ADMIN_EMAIL không được dùng tới nên không được chặn khởi động.
+            Optional<User> owner = userRepository.findByEmail(adminEmail);
+            if (owner.isEmpty()) {
+                bootstrapAdmin();
+            } else if (owner.get().getRole() != Role.ADMIN) {
+                failEmailOwnedByNonAdmin(owner.get());
+            }
         }
 
         if (forbidDefaultPassword) {
@@ -92,10 +94,18 @@ public class DataSeeder implements SmartInitializingSingleton {
         User admin = target.orElseThrow(() -> new IllegalStateException(
                 "ADMIN_RESET_PASSWORD=true nhưng không tìm thấy tài khoản ADMIN " + adminEmail
                         + ". Kiểm tra lại ADMIN_EMAIL."));
+        if (admin.getRole() != Role.ADMIN) {
+            failEmailOwnedByNonAdmin(admin);
+        }
         admin.setPassword(passwordEncoder.encode(initialPassword));
         userRepository.save(admin);
         log.warn("Đã xoay mật khẩu tài khoản ADMIN {} theo ADMIN_INITIAL_PASSWORD. "
                 + "Hãy gỡ ADMIN_RESET_PASSWORD khỏi cấu hình.", adminEmail);
+    }
+
+    private void failEmailOwnedByNonAdmin(User owner) {
+        throw new IllegalStateException("Email quản trị " + adminEmail + " đã thuộc một tài khoản "
+                + owner.getRole() + ". Hãy đặt ADMIN_EMAIL khác hoặc xử lý tài khoản này trước khi khởi động.");
     }
 
     private void bootstrapAdmin() {
