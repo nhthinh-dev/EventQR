@@ -21,6 +21,8 @@ import java.util.Set;
 public class JwtUtil {
     /** HS256 yêu cầu khóa tối thiểu 256 bit. */
     static final int MIN_SECRET_BYTES = 32;
+    /** Thời hạn token tối thiểu (ms). */
+    static final long MIN_EXPIRATION_MS = 60_000L;
 
     /**
      * SHA-256 (hex) của các khóa ký đã từng công khai trong repo / lịch sử git: khóa cũ trong
@@ -51,8 +53,10 @@ public class JwtUtil {
             throw new IllegalStateException("app.jwt.secret (JWT_SECRET) đang dùng một khóa đã công khai trong repo. "
                     + "Sinh khóa mới bằng: openssl rand -base64 48 (mọi token cũ sẽ hết hiệu lực).");
         }
-        if (jwtExpirationMs <= 0) {
-            throw new IllegalStateException("app.jwt.expiration-ms phải > 0");
+        // JWT lưu exp theo GIÂY: thời hạn quá ngắn có thể phát hành token đã hết hạn ngay khi trả về.
+        if (jwtExpirationMs < MIN_EXPIRATION_MS) {
+            throw new IllegalStateException("app.jwt.expiration-ms (JWT_EXPIRATION_MS) phải >= " + MIN_EXPIRATION_MS
+                    + " (1 phút).");
         }
         this.signingKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
         this.jwtExpirationMs = jwtExpirationMs;

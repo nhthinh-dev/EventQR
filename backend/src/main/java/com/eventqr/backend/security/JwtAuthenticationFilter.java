@@ -29,15 +29,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             if (jwt != null && jwtUtil.validateToken(jwt)) {
                 String email = jwtUtil.getEmailFromToken(jwt);
                 UserDetails userDetails = userDetailsService.loadUserByUsername(email);
-                // Mật khẩu đã đổi/xoay sau khi token được phát hành → bỏ qua token (request coi như chưa đăng nhập)
-                if (!jwtUtil.isPasswordStampValid(jwt, userDetails.getPassword())) {
-                    filterChain.doFilter(request, response);
-                    return;
+                // Chỉ xác thực khi token được phát hành cho đúng mật khẩu hiện tại; mật khẩu đã đổi/xoay
+                // → bỏ qua token (request coi như chưa đăng nhập). Không gọi filterChain trong khối try này.
+                if (jwtUtil.isPasswordStampValid(jwt, userDetails.getPassword())) {
+                    UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
+                            userDetails, null, userDetails.getAuthorities());
+                    authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                    SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
-                UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
-                        userDetails, null, userDetails.getAuthorities());
-                authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-                SecurityContextHolder.getContext().setAuthentication(authentication);
             }
         } catch (Exception e) {
             logger.error("Cannot set user authentication: {}", e);

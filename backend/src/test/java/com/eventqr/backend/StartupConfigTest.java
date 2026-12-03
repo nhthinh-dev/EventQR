@@ -32,6 +32,14 @@ class StartupConfigTest {
     }
 
     @Test
+    void jwtLifetimeBelowOneMinuteIsRejected() {
+        assertThatThrownBy(() -> new JwtUtil("x".repeat(32), 0L)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new JwtUtil("x".repeat(32), 999L)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new JwtUtil("x".repeat(32), 59_999L)).isInstanceOf(IllegalStateException.class);
+        assertThatNoException().isThrownBy(() -> new JwtUtil("x".repeat(32), 60_000L));
+    }
+
+    @Test
     void publishedJwtSecretsAreRejected() {
         for (String published : List.of(
                 "event_ticket_qr_checkin_secret_key_must_be_very_long_32_chars!",
