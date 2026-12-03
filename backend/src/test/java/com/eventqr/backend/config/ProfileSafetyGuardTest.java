@@ -27,6 +27,19 @@ class ProfileSafetyGuardTest {
     }
 
     @Test
+    void nonCanonicalProfileNamesAreRejected() {
+        // "PROD" trong JAR không nạp application-prod.properties → không được chạy âm thầm với cấu hình gốc
+        assertThatThrownBy(() -> run("PROD")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> run("Prod")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> run(" prod")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> run("Dev")).isInstanceOf(IllegalStateException.class);
+        MockEnvironment env = new MockEnvironment();
+        env.setDefaultProfiles("PROD");
+        assertThatThrownBy(() -> new ProfileSafetyGuard().postProcessEnvironment(env, new SpringApplication()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void conflictingDefaultProfilesAreRejectedWhenNoneActive() {
         MockEnvironment env = new MockEnvironment();
         env.setDefaultProfiles("dev", "prod");

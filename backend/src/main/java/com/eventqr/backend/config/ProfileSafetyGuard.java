@@ -34,10 +34,16 @@ public class ProfileSafetyGuard implements EnvironmentPostProcessor, Ordered {
     }
 
     static void assertSafe(String... activeProfiles) {
-        // Không phân biệt hoa/thường: trên Windows (classpath dạng thư mục) profile "DEV" vẫn nạp application-dev.properties
-        List<String> active = Arrays.stream(activeProfiles)
-                .map(p -> p == null ? "" : p.trim().toLowerCase(Locale.ROOT))
-                .toList();
+        // Tên profile phải viết thường đúng chuẩn: "PROD" trong JAR / hệ thống tệp phân biệt hoa-thường KHÔNG nạp
+        // application-prod.properties (chạy với cấu hình gốc: Swagger bật, ddl-auto=update), còn trên Windows
+        // "DEV" lại nạp application-dev.properties → hành vi khác nhau theo môi trường, nên từ chối luôn.
+        for (String profile : activeProfiles) {
+            if (profile == null || !profile.equals(profile.trim().toLowerCase(Locale.ROOT))) {
+                throw new IllegalStateException("Tên profile không hợp lệ: '" + profile
+                        + "'. Chỉ dùng chữ thường, không khoảng trắng (vd. SPRING_PROFILES_ACTIVE=prod).");
+            }
+        }
+        List<String> active = Arrays.asList(activeProfiles);
         if (!active.contains(PROD)) {
             return;
         }

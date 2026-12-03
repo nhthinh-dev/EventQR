@@ -156,6 +156,18 @@ class FunctionalRegressionTest extends RegressionTestSupport {
                 .content(json(subMicro))).andExpect(status().isBadRequest());
         mvc.perform(auth(post("/api/events"), admin).contentType(MediaType.APPLICATION_JSON)
                 .content(json(subMicro))).andExpect(status().isBadRequest());
+        // Làm tròn như MySQL (nửa lên): .001234400 → .001234 và .001234600 → .001235 là hai giá trị khác nhau → hợp lệ
+        Map<String, Object> straddle = Map.of("title", "Bien micro", "location", "HCM",
+                "startTime", whole.withNano(1_234_400).toString(), "endTime", whole.withNano(1_234_600).toString(),
+                "capacity", 30);
+        mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
+                .content(json(straddle))).andExpect(status().isOk());
+        // .001234400 và .001234499 cùng làm tròn về .001234 → bằng nhau khi lưu → 400
+        Map<String, Object> sameMicro = Map.of("title", "Cung micro", "location", "HCM",
+                "startTime", whole.withNano(1_234_400).toString(), "endTime", whole.withNano(1_234_499).toString(),
+                "capacity", 30);
+        mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
+                .content(json(sameMicro))).andExpect(status().isBadRequest());
         // Lệch phần lẻ giây (≥ 1µs) là khoảng hợp lệ, giữ nguyên độ chính xác như trước
         Map<String, Object> subSecond = Map.of("title", "Le giay", "location", "HCM",
                 "startTime", whole.toString(), "endTime", whole.withNano(400_000_000).toString(), "capacity", 30);

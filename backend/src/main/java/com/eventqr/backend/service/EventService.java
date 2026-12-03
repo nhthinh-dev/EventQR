@@ -59,11 +59,16 @@ public class EventService {
 
     /**
      * Cột thời gian là DATETIME(6) (schema.sql, script nâng cấp và Hibernate ddl-auto đều thống nhất), tức lưu
-     * đến micro giây; MySQL làm TRÒN phần lẻ dư → chuẩn hóa về micro giây trước khi so sánh và lưu, để kiểm tra
-     * ở service trùng khớp với giá trị thực sự được lưu.
+     * đến micro giây; MySQL làm TRÒN (nửa lên) phần lẻ dư → làm tròn y hệt về micro giây trước khi so sánh và lưu,
+     * để kiểm tra ở service trùng khớp với giá trị thực sự được lưu.
      */
     static java.time.LocalDateTime toStoredPrecision(java.time.LocalDateTime time) {
-        return time == null ? null : time.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        if (time == null) {
+            return null;
+        }
+        int subMicroNanos = time.getNano() % 1_000;
+        java.time.LocalDateTime floor = time.minusNanos(subMicroNanos);
+        return subMicroNanos >= 500 ? floor.plusNanos(1_000) : floor;
     }
 
     /** DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500. */
