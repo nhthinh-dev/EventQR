@@ -387,13 +387,13 @@ public class GlobalExceptionHandler {
 | DTO | Thêm ràng buộc |
 |---|---|
 | `RegisterRequest` | `email`: `@Size(max=150)`; `password`: `@Pattern(regexp="^(?=.*[A-Za-z])(?=.*\\d).{8,72}$", message="Mật khẩu phải từ 8–72 ký tự, gồm cả chữ và số")`; `phone`: `@Pattern(regexp="^$\|^(\\+84\|0)\\d{9,10}$")`; `dob`: `@Past` |
-| `LoginRequest` | `email`: `@Email @Size(max=150)`; `password`: `@Size(max=72)` |
+| `LoginRequest` | `email`: `@Email @Size(max=150)`; `password`: chỉ `@Size(max=1024)` (chặn body quá lớn) – **không** giới hạn 72: đăng ký/tạo user cũ chấp nhận mật khẩu dài hơn, giới hạn ở đây sẽ khóa ngoài các tài khoản đó trước khi BCrypt kịp kiểm tra |
 | `UserCreateRequest` | `name`: `@Size(max=100)`; `password`: cùng `@Pattern` như đăng ký; `role`: `@Pattern(regexp="USER\|ORGANIZER")` |
 | `ProfileUpdateRequest` | `name`: `@Size(max=100)`; `phone`: như trên; `dob`: `@Past` → **và thêm `@Valid` ở `UserController.updateMyProfile`** |
 | `EventRequest` | `title`: `@Size(max=200)`; `description`: `@Size(max=5000)`; `location`: `@Size(max=255)`; `imageUrl`: `@Size(max=500) @Pattern(regexp="^$\|^/uploads/[A-Za-z0-9._/-]+$\|^https://\\S+$")`; `capacity`: `@Max(100000)`; `cancelDeadlineHours`: `@Min(0) @Max(720)`; `status`: `@Pattern(regexp="(?i)OPEN\|CLOSED")` |
 | `CheckInRequest` | `ticketCode`: `@Size(max=200) @Pattern(regexp="^[A-Za-z0-9._-]+$")` |
 
-> Ràng buộc mật khẩu mới chỉ áp dụng cho **mật khẩu tạo mới**. Tài khoản cũ vẫn đăng nhập bình thường. Ở Flutter, sửa validator trong `register_screen.dart` (và form tạo user của admin) theo cùng quy tắc để báo lỗi sớm.
+> Ràng buộc mật khẩu mới chỉ áp dụng cho **mật khẩu tạo mới** (đăng ký, admin tạo user, đổi mật khẩu ở Phase 3). Tài khoản cũ vẫn đăng nhập bình thường. `.{8,72}` đếm **ký tự**, còn BCrypt cắt ở **72 byte UTF-8** (tiếng Việt có dấu 2–3 byte/ký tự) → ở cả ba chỗ tạo mật khẩu, service kiểm tra thêm `newPassword.getBytes(UTF_8).length <= 72`, không đạt thì `WEAK_PASSWORD` (gom vào một hàm `PasswordPolicy.validateNew(String)` dùng chung). Ở Flutter, sửa validator trong `register_screen.dart` (và form tạo user của admin) theo cùng quy tắc để báo lỗi sớm.
 
 Với `imageUrl`, trong `EventService` kiểm tra thêm `!imageUrl.contains("..")`.
 
@@ -692,7 +692,8 @@ private Integer tokenVersion = 0;
 `UserRepository`:
 
 ```java
-@Modifying
+@Transactional                      // tham gia giao dịch của service nếu có
+@Modifying(clearAutomatically = true, flushAutomatically = true)
 @Query("update User u set u.tokenVersion = u.tokenVersion + 1 where u.id = :id")
 int bumpTokenVersion(@Param("id") Long id);
 ```
@@ -740,7 +741,19 @@ Request không xác thực được sẽ nhận **401** qua `JwtAuthenticationEn
 
 > ⚠️ Token cũ không có claim `tv` và secret đã đổi, nên **mọi người phải đăng nhập lại một lần**. Đây là hành vi mong muốn.
 
-**d) Khóa user → đá khỏi phiên ngay:** trong `AdminService.toggleUserLock`, khi chuyển sang khóa thì gọi thêm `userRepository.bumpTokenVersion(id)`.
+**d) Khóa user → đá khỏi phiên ngay:** khóa và thu hồi phiên phải nằm trong **một giao dịch** – nếu khóa đã commit mà bước tăng `tokenVersion` lỗi, token cũ sẽ dùng lại được ngay khi tài khoản được mở khóa:
+
+```java
+@Transactional   // toggleActive + bumpTokenVersion cùng commit hoặc cùng rollback
+public void toggleUserLock(Long id) {
+    if (userRepository.toggleActive(id) == 0) throw new AppException(ErrorCode.USER_NOT_FOUND);
+    // Tăng ở CẢ khóa lẫn mở khóa: không cần đọc lại trạng thái sau UPDATE, và token phát hành trước lần khóa
+    // không bao giờ sống lại (khi mở khóa user chỉ phải đăng nhập lại).
+    userRepository.bumpTokenVersion(id);
+}
+```
+
+Test: cho `bumpTokenVersion` ném lỗi (spy) → `toggleUserLock` lỗi và `is_active` **không** đổi.
 
 **e) API đăng xuất:**
 
@@ -811,8 +824,9 @@ public class LoginAttemptService {
         return q.size();
     }
 
+    /** Cùng khóa với tryAcquire/onSuccess: nếu không, cleanup có thể xóa một deque ngay sau khi tryAcquire vừa đặt chỗ vào đó. */
     @Scheduled(fixedRate = 600_000)
-    public void cleanup() { failures.keySet().removeIf(k -> count(k) == 0); }
+    public synchronized void cleanup() { failures.keySet().removeIf(k -> count(k) == 0); }
 }
 ```
 
@@ -1719,9 +1733,21 @@ CREATE TABLE IF NOT EXISTS event_staff (
   CONSTRAINT fk_event_staff_user  FOREIGN KEY (user_id)  REFERENCES users(id)
 );
 
--- Giữ hành vi cũ: mọi organizer hiện có được gán vào mọi sự kiện hiện có
+-- Đánh dấu các bước dữ liệu CHỈ được chạy một lần (bảng thường, Hibernate validate bỏ qua)
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  id VARCHAR(100) PRIMARY KEY,
+  applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+);
+
+-- Giữ hành vi cũ: mọi organizer hiện có được gán vào mọi sự kiện hiện có – CHỈ LẦN ĐẦU.
+-- Chạy lại script sau khi admin đã gỡ organizer khỏi sự kiện sẽ KHÔNG gán lại (giữ quyết định thu hồi quyền).
+START TRANSACTION;
 INSERT IGNORE INTO event_staff (event_id, user_id)
-SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
+SELECT e.id, u.id FROM events e CROSS JOIN users u
+WHERE u.role = 'ORGANIZER'
+  AND NOT EXISTS (SELECT 1 FROM schema_migrations m WHERE m.id = 'phase4-event-staff-backfill');
+INSERT IGNORE INTO schema_migrations (id) VALUES ('phase4-event-staff-backfill');
+COMMIT;
 ```
 
 **2. Chuyển ảnh cũ ra khỏi gốc `uploads/` (Phase 4)**
