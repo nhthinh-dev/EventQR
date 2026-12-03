@@ -102,7 +102,8 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
      mysql -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
      mysql -h <host> -P <port> -u <user> -p <db> < backend/schema.sql
      ```
-   - *Profile `prod` không tự tạo admin với mật khẩu mặc định: đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
+   - *Profile `prod` không tự tạo admin với mật khẩu mặc định: **bắt buộc** đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên trên DB mới – thiếu thì app dừng lại (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
+   - *Nâng cấp DB cũ lên `prod` (admin còn dùng `admin123`): app sẽ từ chối khởi động cho tới khi xoay mật khẩu. Khởi động **một lần** với `ADMIN_INITIAL_PASSWORD=<mật khẩu mới>` và `ADMIN_RESET_PASSWORD=true`, sau đó gỡ `ADMIN_RESET_PASSWORD` khỏi cấu hình.*
    - *Ảnh upload (`backend/uploads/`) không còn nằm trong git: khi cập nhật một máy đã có dữ liệu, hãy sao lưu thư mục này trước khi `git pull` rồi chép lại sau đó (xem `KE_HOACH_BAO_MAT.md`, mục 0.2).*
 3. **Chạy Server:**
    Mở Terminal tại thư mục `backend` và chạy lệnh:
