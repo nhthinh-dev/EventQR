@@ -1,5 +1,7 @@
 package com.eventqr.backend.security;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,6 +40,8 @@ public class JwtUtil {
     static final String PASSWORD_STAMP_CLAIM = "pst";
 
     private final SecretKey signingKey;
+    /** Parser bất biến, dùng lại cho mọi request. */
+    private final JwtParser parser;
     private final long jwtExpirationMs;
 
     public JwtUtil(@Value("${app.jwt.secret:}") String jwtSecret,
@@ -59,6 +63,7 @@ public class JwtUtil {
                     + " (1 phút).");
         }
         this.signingKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+        this.parser = Jwts.parser().verifyWith(signingKey).build();
         this.jwtExpirationMs = jwtExpirationMs;
     }
 
@@ -87,24 +92,40 @@ public class JwtUtil {
                 .compact();
     }
 
+    /**
+     * Xác minh chữ ký và hạn của token MỘT lần, trả về claims; {@code null} nếu token không hợp lệ.
+     * Filter dùng lại kết quả này cho subject và dấu vân tay mật khẩu, không parse lại.
+     */
+    public Claims parseVerifiedClaims(String token) {
+        try {
+            return parser.parseSignedClaims(token).getPayload();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public String getEmailFromToken(String token) {
-        return Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(token).getPayload().getSubject();
+        return parser.parseSignedClaims(token).getPayload().getSubject();
     }
 
     /**
      * Token chỉ còn hiệu lực khi được phát hành cho đúng hash mật khẩu hiện tại của tài khoản.
      * Token thiếu claim (phát hành trước khi có cơ chế này) bị coi là không hợp lệ → đăng nhập lại một lần.
+     * Nhận claims ĐÃ xác minh (từ {@link #parseVerifiedClaims}) nên không kiểm tra chữ ký lần nữa.
      */
-    public boolean isPasswordStampValid(String token, String currentPasswordHash) {
-        try {
-            String stamp = Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(token)
-                    .getPayload().get(PASSWORD_STAMP_CLAIM, String.class);
-            return stamp != null && currentPasswordHash != null
-                    && MessageDigest.isEqual(stamp.getBytes(StandardCharsets.UTF_8),
-                    passwordStamp(currentPasswordHash).getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
+    public boolean isPasswordStampValid(Claims verifiedClaims, String currentPasswordHash) {
+        if (verifiedClaims == null || currentPasswordHash == null) {
             return false;
         }
+        Object stamp = verifiedClaims.get(PASSWORD_STAMP_CLAIM);
+        return stamp instanceof String s
+                && MessageDigest.isEqual(s.getBytes(StandardCharsets.UTF_8),
+                passwordStamp(currentPasswordHash).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Tiện cho test/công cụ: xác minh token rồi kiểm tra dấu vân tay. */
+    public boolean isPasswordStampValid(String token, String currentPasswordHash) {
+        return isPasswordStampValid(parseVerifiedClaims(token), currentPasswordHash);
     }
 
     /** HMAC (khóa ký) của hash mật khẩu, cắt 128 bit – không để lộ hash BCrypt trong token (JWT đọc được). */
@@ -120,11 +141,6 @@ public class JwtUtil {
     }
 
     public boolean validateToken(String token) {
-        try {
-            Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(token);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        return parseVerifiedClaims(token) != null;
     }
 }

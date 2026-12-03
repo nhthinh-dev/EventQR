@@ -36,6 +36,9 @@ public class DataSeeder implements SmartInitializingSingleton {
     /** Mật khẩu demo của các bản trước – bị cấm ở môi trường không phải dev. */
     static final String LEGACY_DEFAULT_PASSWORD = "admin123";
 
+    /** BCrypt chỉ dùng 72 byte đầu (UTF-8): phần dư bị bỏ qua âm thầm → mật khẩu dài hơn bị từ chối. */
+    static final int BCRYPT_MAX_BYTES = 72;
+
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
 
@@ -97,11 +100,25 @@ public class DataSeeder implements SmartInitializingSingleton {
         if (admin.getRole() != Role.ADMIN) {
             failEmailOwnedByNonAdmin(admin);
         }
+        assertWithinBcryptLimit(initialPassword);
+        // Mật khẩu "mới" vẫn khớp hash hiện tại (trùng hẳn, hoặc chỉ khác sau byte 72) → xoay vô nghĩa:
+        // người biết mật khẩu cũ vẫn đăng nhập được. Từ chối thay vì báo thành công.
+        if (passwordEncoder.matches(initialPassword, admin.getPassword())) {
+            throw new IllegalStateException("ADMIN_INITIAL_PASSWORD trùng mật khẩu hiện tại của " + adminEmail
+                    + " → không xoay được. Hãy đặt một mật khẩu mới khác hẳn.");
+        }
         // Chỉ ghi cột password (không save cả entity) → không ghi đè thay đổi đồng thời của instance khác,
         // và không bị một save() cũ ở nơi khác hoàn tác. Đổi hash ⇒ mọi token cũ của tài khoản mất hiệu lực.
         userRepository.updatePassword(admin.getId(), passwordEncoder.encode(initialPassword));
         log.warn("Đã xoay mật khẩu tài khoản ADMIN {} theo ADMIN_INITIAL_PASSWORD. "
                 + "Hãy gỡ ADMIN_RESET_PASSWORD khỏi cấu hình.", adminEmail);
+    }
+
+    private static void assertWithinBcryptLimit(String password) {
+        if (password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES) {
+            throw new IllegalStateException("ADMIN_INITIAL_PASSWORD dài quá " + BCRYPT_MAX_BYTES
+                    + " byte (UTF-8): BCrypt sẽ bỏ qua phần dư. Hãy dùng mật khẩu ngắn hơn.");
+        }
     }
 
     private void failEmailOwnedByNonAdmin(User owner) {
@@ -119,6 +136,7 @@ public class DataSeeder implements SmartInitializingSingleton {
             log.warn("Chưa có tài khoản ADMIN và không cấu hình ADMIN_INITIAL_PASSWORD → bỏ qua việc tạo admin.");
             return;
         }
+        assertWithinBcryptLimit(password);
         User admin = User.builder()
                 .name("Quản trị viên Hệ thống")
                 .email(adminEmail)

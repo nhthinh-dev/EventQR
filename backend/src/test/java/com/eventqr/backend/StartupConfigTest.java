@@ -177,6 +177,39 @@ class StartupConfigTest {
     }
 
     @Test
+    void resetToSamePasswordIsRejected() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        User existing = admin(1L, "admin@gmail.com", ENCODER.encode("Curr3nt-Pass"), true);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(existing));
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "Curr3nt-Pass", true, true, true).run())
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("trùng");
+        verify(repo, never()).updatePassword(any(), any());
+    }
+
+    @Test
+    void resetDifferingOnlyBeyondBcryptLimitIsRejected() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        String prefix = "A1-" + "x".repeat(69);                       // đúng 72 byte
+        User existing = admin(1L, "admin@gmail.com", ENCODER.encode(prefix), true);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(existing));
+        assertThatThrownBy(() -> seeder(repo, ENCODER, prefix + "khac-o-cuoi", true, true, true).run())
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("72");
+        verify(repo, never()).updatePassword(any(), any());
+    }
+
+    @Test
+    void bootstrapPasswordOverBcryptLimitIsRejected() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findByEmail(any())).thenReturn(Optional.empty());
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(false);
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "A1-" + "y".repeat(70), false, true, true).run())
+                .isInstanceOf(IllegalStateException.class);
+        verify(repo, never()).save(any());
+    }
+
+    @Test
     void legacyDefaultAdminPasswordBlocksProdUntilRotated() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.existsByRole(Role.ADMIN)).thenReturn(true);

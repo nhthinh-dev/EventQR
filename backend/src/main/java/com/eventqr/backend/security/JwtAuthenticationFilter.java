@@ -1,5 +1,6 @@
 package com.eventqr.backend.security;
 
+import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,12 +27,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         try {
             String jwt = parseJwt(request);
-            if (jwt != null && jwtUtil.validateToken(jwt)) {
-                String email = jwtUtil.getEmailFromToken(jwt);
-                UserDetails userDetails = userDetailsService.loadUserByUsername(email);
+            // Xác minh chữ ký + hạn đúng MỘT lần; subject và dấu vân tay mật khẩu đọc từ cùng claims
+            Claims claims = jwt == null ? null : jwtUtil.parseVerifiedClaims(jwt);
+            if (claims != null) {
+                UserDetails userDetails = userDetailsService.loadUserByUsername(claims.getSubject());
                 // Chỉ xác thực khi token được phát hành cho đúng mật khẩu hiện tại; mật khẩu đã đổi/xoay
                 // → bỏ qua token (request coi như chưa đăng nhập). Không gọi filterChain trong khối try này.
-                if (jwtUtil.isPasswordStampValid(jwt, userDetails.getPassword())) {
+                if (jwtUtil.isPasswordStampValid(claims, userDetails.getPassword())) {
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             userDetails, null, userDetails.getAuthorities());
                     authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
