@@ -8,23 +8,23 @@ import java.time.LocalDateTime;
 
 @Data
 public class EventRequest {
-    @NotBlank(message = "TÃªn sá»± kiá»‡n khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
+    @NotBlank(message = "Tên sự kiện không được để trống")
     private String title;
 
     private String description;
     private String imageUrl;
 
-    @NotBlank(message = "Äá»‹a Ä‘iá»ƒm khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
+    @NotBlank(message = "Địa điểm không được để trống")
     private String location;
 
-    @NotNull(message = "Thá»i gian báº¯t Ä‘áº§u khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
+    @NotNull(message = "Thời gian bắt đầu không được để trống")
     private LocalDateTime startTime;
 
-    @NotNull(message = "Thá»i gian káº¿t thÃºc khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
+    @NotNull(message = "Thời gian kết thúc không được để trống")
     private LocalDateTime endTime;
 
-    @NotNull(message = "Sá»©c chá»©a khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
-    @Min(value = 1, message = "Sá»©c chá»©a pháº£i lá»›n hÆ¡n 0")
+    @NotNull(message = "Sức chứa không được để trống")
+    @Min(value = 1, message = "Sức chứa phải lớn hơn 0")
     private Integer capacity;
     private Integer cancelDeadlineHours;
     

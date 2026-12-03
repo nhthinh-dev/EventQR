@@ -41,7 +41,7 @@ public class AuthService {
                 .password(passwordEncoder.encode(request.getPassword()))
                 .role(Role.USER)
                 .phone(request.getPhone())
-                .dob(request.getDob()) // LuÃ´n táº¡o USER theo Ä‘áº·c táº£
+                .dob(request.getDob()) // Luôn tạo USER theo đặc tả
                 .build();
 
         userRepository.save(user);
@@ -49,7 +49,7 @@ public class AuthService {
         Map<String, Object> res = new HashMap<>();
         res.put("userId", user.getId());
         res.put("email", user.getEmail());
-        res.put("message", "ÄÄƒng kÃ½ thÃ nh cÃ´ng");
+        res.put("message", "Đăng ký thành công");
         return res;
     }
 

@@ -34,16 +34,16 @@ public class BookingService {
 
     @Transactional
     public TicketResponse book(Long eventId, Long userId) {
-        // 1. DÃ¹ng Pessimistic Lock khÃ³a sá»± kiá»‡n láº¡i
+        // 1. Dùng Pessimistic Lock khóa sự kiện lại
         Event event = eventRepository.findByIdForUpdate(eventId)
                 .orElseThrow(() -> new AppException(ErrorCode.EVENT_NOT_FOUND));
 
-        // 2. Kiá»ƒm tra Ä‘Ã£ Ä‘Äƒng kÃ½ chÆ°a
+        // 2. Kiểm tra đã đăng ký chưa
         if (bookingRepository.existsByUserIdAndEventIdAndStatus(userId, eventId, BookingStatus.CONFIRMED)) {
             throw new AppException(ErrorCode.ALREADY_REGISTERED);
         }
 
-        // 3. Sá»± kiá»‡n cÃ²n má»Ÿ khÃ´ng
+        // 3. Sự kiện còn mở không
         if (event.getStatus() != EventStatus.OPEN) {
             throw new AppException(ErrorCode.EVENT_CLOSED);
         }
@@ -53,7 +53,7 @@ public class BookingService {
             throw new AppException(ErrorCode.EVENT_EXPIRED);
         }
 
-        // 4. Kiá»ƒm tra sá»©c chá»©a
+        // 4. Kiểm tra sức chứa
         long taken = bookingRepository.countByEventIdAndStatus(eventId, BookingStatus.CONFIRMED);
         if (taken >= event.getCapacity()) {
             throw new AppException(ErrorCode.EVENT_FULL);
@@ -69,7 +69,7 @@ public class BookingService {
         try {
             booking = bookingRepository.save(booking);
         } catch (DataIntegrityViolationException e) {
-            // Äá» phÃ²ng Constraint UNIQUE(user_id, event_id) bá»‹ vÄƒng á»Ÿ database
+            // Đề phòng Constraint UNIQUE(user_id, event_id) bị văng ở database
             throw new AppException(ErrorCode.ALREADY_REGISTERED);
         }
 

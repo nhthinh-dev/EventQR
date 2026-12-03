@@ -1,0 +1,1688 @@
+# Kế hoạch hoàn thiện bảo mật EventQR (≈60% → 100%)
+
+> Tài liệu hướng dẫn từng bước để tích hợp đầy đủ 7 nhóm cơ chế bảo mật đã đề ra, **giữ nguyên các chức năng hiện có** (đăng ký, đăng nhập, đặt/hủy vé, QR, quét check-in kèm ảnh, quản trị).
+> Mỗi Phase là một commit độc lập, làm xong Phase nào chạy **Checklist hồi quy** của Phase đó rồi mới sang Phase tiếp.
+
+---
+
+## Mục lục
+
+- [0. Nguyên tắc không phá vỡ](#0-nguyên-tắc-không-phá-vỡ)
+- [Lộ trình tổng quan](#lộ-trình-tổng-quan)
+- [Checklist hồi quy (chạy sau mỗi Phase)](#checklist-hồi-quy-chạy-sau-mỗi-phase)
+- [Phase 0 – Chuẩn bị, dọn repo, tách secret](#phase-0--chuẩn-bị-dọn-repo-tách-secret)
+- [Phase 1 – Xử lý lỗi & kiểm tra dữ liệu đầu vào](#phase-1--xử-lý-lỗi--kiểm-tra-dữ-liệu-đầu-vào)
+- [Phase 2 – Ghi log truy vết (Audit log)](#phase-2--ghi-log-truy-vết-audit-log)
+- [Phase 3 – BCrypt + JWT + chống brute-force](#phase-3--bcrypt--jwt--chống-brute-force)
+- [Phase 4 – RBAC, Spring Security, chống IDOR](#phase-4--rbac-spring-security-chống-idor)
+- [Phase 5 – QR duy nhất, trạng thái vé, chống Replay & Double check-in](#phase-5--qr-duy-nhất-trạng-thái-vé-chống-replay--double-check-in)
+- [Phase 6 – Flutter Secure Storage & Android Keystore](#phase-6--flutter-secure-storage--android-keystore)
+- [Phase 7 – HTTPS/TLS toàn tuyến](#phase-7--httpstls-toàn-tuyến)
+- [Phase 8 – Kiểm thử bảo mật & nghiệm thu 100%](#phase-8--kiểm-thử-bảo-mật--nghiệm-thu-100)
+- [Phụ lục A – Cấu hình mới](#phụ-lục-a--cấu-hình-mới)
+- [Phụ lục B – Script migration dữ liệu](#phụ-lục-b--script-migration-dữ-liệu)
+
+---
+
+## 0. Nguyên tắc không phá vỡ
+
+1. **Không đổi URL, HTTP method, tên field** của request/response đang được Flutter dùng. Chỉ được **thêm** field mới (Flutter bỏ qua field lạ).
+2. **Giữ nguyên định dạng lỗi** `{success, errorCode, message, timestamp}` và giữ nguyên `errorCode` của các tình huống cũ. Tình huống mới thì dùng `errorCode` mới.
+3. **Backend làm trước, Flutter làm sau** trong cùng Phase. Backend mới phải chạy được với app Flutter cũ (ví dụ: QR tĩnh cũ vẫn check-in được qua đường “nhập tay”).
+4. **Thay đổi hành vi có công tắc cấu hình** (feature flag) khi có rủi ro: `app.checkin.allow-manual-code`, `app.migration.harden-tickets`…
+5. **Không xóa dữ liệu**: hủy vé chuyển sang *soft-cancel*, migration chỉ thêm cột/bảng.
+6. Mỗi Phase làm trên nhánh riêng, commit riêng → lỗi thì `git revert` đúng Phase đó.
+
+---
+
+## Lộ trình tổng quan
+
+| Phase | Nội dung chính | Cơ chế đạt được | Rủi ro phá vỡ | Phần Flutter |
+|---|---|---|---|---|
+| 0 | `.gitignore`, tách secret, đổi secret, test nền | (nền tảng) | Thấp | Không |
+| 1 | Validation DTO, handler lỗi, upload an toàn | Kiểm tra đầu vào | Thấp | Sửa validator form đăng ký |
+| 2 | `AuditService`, bảng `audit_logs`, file `audit.log` | Log login/đặt vé/check-in | Thấp | (Tùy chọn) màn xem log |
+| 3 | BCrypt cost 12, JWT revoke, logout, rate limit | BCrypt, JWT | Trung bình (phải đăng nhập lại 1 lần) | Gọi API logout |
+| 4 | Phân công organizer theo sự kiện, `@PreAuthorize`, ảnh check-in riêng tư, CORS | RBAC, Spring Security, IDOR | Trung bình | Ảnh có header, chọn organizer |
+| 5 | Mã vé 60-bit, QR động ký HMAC, soft-cancel, gom logic check-in | QR duy nhất, trạng thái vé, Replay, Double check-in | Trung bình | QR tự làm mới 30s |
+| 6 | Tùy chọn Keystore, chặn backup, logout chuẩn | Secure Storage, Keystore | Thấp | Có |
+| 7 | HTTPS backend + MySQL SSL + Flutter tin CA | HTTPS/TLS | Trung bình (đổi URL) | Có |
+| 8 | Bộ test bảo mật, bảng nghiệm thu | Chứng minh 100% | – | – |
+
+---
+
+## Checklist hồi quy (chạy sau mỗi Phase)
+
+| Mã | Kịch bản | Kết quả mong đợi |
+|---|---|---|
+| R1 | Đăng ký tài khoản USER mới | 201, đăng nhập được |
+| R2 | Đăng nhập 3 role USER / ORGANIZER / ADMIN | Vào đúng màn hình `/home`, `/organizer`, `/admin` |
+| R3 | USER xem danh sách + chi tiết sự kiện | Hiển thị ảnh sự kiện |
+| R4 | USER đặt vé | Nhận vé, hiện QR trong “Vé của tôi” |
+| R5 | USER đặt lại cùng sự kiện | Báo `ALREADY_REGISTERED` |
+| R6 | USER hủy vé trong hạn | Vé biến mất khỏi danh sách, slot được trả lại |
+| R7 | ORGANIZER chọn sự kiện → quét QR → xem thông tin → chụp ảnh → xác nhận | Check-in thành công |
+| R8 | Quét lại cùng vé | Báo `TICKET_ALREADY_CHECKED_IN` |
+| R9 | ORGANIZER nhập mã tay | Vẫn hoạt động (khi `allow-manual-code=true`) |
+| R10 | ADMIN tạo / sửa / xóa sự kiện, upload ảnh | Thành công |
+| R11 | ADMIN tạo user ORGANIZER, khóa/mở user | Thành công; user bị khóa không đăng nhập được |
+| R12 | ADMIN xem lịch sử check-in (có ảnh) | Hiển thị đủ, ảnh tải được |
+| R13 | ORGANIZER xem lịch sử check-in gần đây, danh sách người tham dự | Hiển thị đủ |
+| R14 | Đăng xuất ở cả 3 role | Về màn đăng nhập |
+
+> Khuyến nghị: tự động hóa R1–R13 bằng test MockMvc ở Phase 0 (mục 0.6) để chạy `mvn test` sau mỗi Phase.
+
+---
+
+## Phase 0 – Chuẩn bị, dọn repo, tách secret
+
+**Mục tiêu:** không còn secret/dữ liệu cá nhân trong git, có lưới an toàn test trước khi sửa.
+
+### 0.1 Tạo nhánh
+
+```bash
+git checkout -b feature/security-hardening
+```
+
+### 0.2 Tạo `.gitignore` ở thư mục gốc
+
+```gitignore
+# Backend
+backend/target/
+backend/uploads/
+backend/private-uploads/
+backend/logs/
+backend/secrets.properties
+backend/certs/*.p12
+backend/certs/*.jks
+*.env
+
+# Flutter / Android
+event_ticket_app/android/key.properties
+event_ticket_app/android/app/*.jks
+event_ticket_app/assets/certs/*-key.pem
+```
+
+Gỡ khỏi index (file trên ổ đĩa **vẫn giữ nguyên**):
+
+```bash
+git rm -r --cached backend/target backend/uploads
+```
+
+`application.properties` vẫn được commit, vì sau bước 0.3 file này không còn chứa secret.
+
+> ⚠️ Mật khẩu DB, JWT secret và ảnh check-in vẫn còn trong **lịch sử git**. Vì vậy bước 0.4 (đổi secret) là bắt buộc. Nếu repo đã/đang public, cân nhắc xóa lịch sử bằng `git filter-repo --path backend/uploads --invert-paths` (thao tác ghi đè lịch sử, cần force-push, chỉ làm khi bạn chắc chắn).
+
+### 0.3 Tách cấu hình, đưa secret ra ngoài
+
+**`backend/src/main/resources/application.properties`** (commit được, không chứa secret):
+
+```properties
+spring.config.import=optional:file:./secrets.properties
+spring.profiles.default=dev
+
+spring.datasource.url=${DB_URL:jdbc:mysql://localhost:3306/event_ticket_db?serverTimezone=Asia/Ho_Chi_Minh&createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false}
+spring.datasource.username=${DB_USERNAME}
+spring.datasource.password=${DB_PASSWORD}
+
+spring.jpa.hibernate.ddl-auto=update
+spring.jpa.open-in-view=false
+
+server.port=8080
+
+app.jwt.secret=${JWT_SECRET}
+app.jwt.expiration-ms=${JWT_EXPIRATION_MS:86400000}
+
+app.upload.dir=./uploads
+spring.servlet.multipart.max-file-size=5MB
+spring.servlet.multipart.max-request-size=6MB
+```
+
+> `spring.jpa.open-in-view=false`: chỉ bật nếu đã chạy R1–R14 không lỗi `LazyInitializationException`. Nếu có lỗi, để `true` và xử lý sau ở Phase 4 (khi gom logic vào service có `@Transactional`).
+
+**`application-dev.properties`**:
+
+```properties
+spring.jpa.show-sql=true
+springdoc.api-docs.enabled=true
+springdoc.swagger-ui.enabled=true
+```
+
+**`application-prod.properties`**:
+
+```properties
+spring.jpa.show-sql=false
+spring.jpa.hibernate.ddl-auto=validate
+springdoc.api-docs.enabled=false
+springdoc.swagger-ui.enabled=false
+server.error.include-message=never
+```
+
+**`backend/secrets.example.properties`** (commit file mẫu này, còn `secrets.properties` thật thì bị ignore):
+
+```properties
+DB_USERNAME=eventqr_app
+DB_PASSWORD=doi_mat_khau_manh
+JWT_SECRET=dan_chuoi_base64_48_byte_vao_day
+ADMIN_INITIAL_PASSWORD=
+```
+
+### 0.4 Đổi secret đã lộ
+
+1. Sinh JWT secret mới (chọn một trong hai):
+   ```bash
+   openssl rand -base64 48            # Git Bash
+   ```
+   ```powershell
+   $b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+   ```
+2. Tạo user MySQL riêng, **không dùng root**, chỉ có quyền trên DB của app:
+   ```sql
+   CREATE USER 'eventqr_app'@'localhost' IDENTIFIED BY '<mat_khau_manh>';
+   GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES
+     ON event_ticket_db.* TO 'eventqr_app'@'localhost';
+   FLUSH PRIVILEGES;
+   ALTER USER 'root'@'localhost' IDENTIFIED BY '<mat_khau_root_moi>';
+   ```
+3. Điền vào `backend/secrets.properties`.
+
+### 0.5 Dọn dẹp nhỏ
+
+- Xóa `backend/src/main/java/Hash.java` (tiện ích băm `123456`, không nên nằm trong jar).
+- Sửa các chuỗi tiếng Việt bị mã hóa 2 lần (`JwtAccessDeniedHandler`, `JwtAuthenticationEntryPoint`, `GlobalExceptionHandler`, `AuthService`, các DTO…). `spring-boot-starter-parent` đã đặt sẵn `UTF-8`, nên lỗi nằm ở nội dung file chứ không ở cấu hình.
+- Ghim `<lombok.version>1.18.46</lombok.version>` trong `pom.xml`, vì Lombok 1.18.30 mặc định của Spring Boot 3.2.4 không biên dịch được trên JDK 23.
+
+### 0.6 Lưới an toàn test
+
+`pom.xml` thêm:
+
+```xml
+<dependency>
+    <groupId>com.h2database</groupId>
+    <artifactId>h2</artifactId>
+    <scope>test</scope>
+</dependency>
+```
+
+`src/test/resources/application-test.properties`:
+
+```properties
+spring.datasource.url=jdbc:h2:mem:eventqr;MODE=MySQL;DB_CLOSE_DELAY=-1
+spring.datasource.username=sa
+spring.datasource.password=
+spring.jpa.hibernate.ddl-auto=create-drop
+app.jwt.secret=dGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQ=
+app.admin.initial-password=Admin@12345
+```
+
+Khung test (đăng nhập thật để lấy token, vì controller cần `CustomUserDetails`):
+
+```java
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class SecurityRegressionTest {
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper om;
+
+    String login(String email, String pwd) throws Exception {
+        String body = om.writeValueAsString(Map.of("email", email, "password", pwd));
+        String res = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return om.readTree(res).get("token").asText();
+    }
+
+    @Test void anonymousIsRejected() throws Exception {
+        mvc.perform(get("/api/events")).andExpect(status().isUnauthorized());
+    }
+
+    @Test void adminCanListUsers() throws Exception {
+        String t = login("admin@gmail.com", "Admin@12345");
+        mvc.perform(get("/api/admin/users").header("Authorization", "Bearer " + t))
+           .andExpect(status().isOk());
+    }
+    // Bổ sung dần các ca R1–R13 và các ca bảo mật ở Phase 8.
+}
+```
+
+**Kiểm tra Phase 0:** `mvn spring-boot:run` khởi động được với `secrets.properties`, chạy R1–R14 OK, `git status` không còn `target/`, `uploads/`.
+
+---
+
+## Phase 1 – Xử lý lỗi & kiểm tra dữ liệu đầu vào
+
+**Mục tiêu:** mọi đầu vào sai trả **400** (không còn 500), upload chỉ nhận ảnh thật.
+
+### 1.1 Bổ sung `ErrorCode` (chỉ thêm, không sửa mã cũ)
+
+```java
+TOO_MANY_ATTEMPTS(HttpStatus.TOO_MANY_REQUESTS, "Bạn thử sai quá nhiều lần. Vui lòng thử lại sau 15 phút."),
+WEAK_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu phải từ 8 ký tự, gồm cả chữ và số."),
+WRONG_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu hiện tại không đúng."),
+USER_NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy người dùng."),
+NOT_EVENT_STAFF(HttpStatus.FORBIDDEN, "Bạn không được phân công cho sự kiện này."),
+QR_INVALID(HttpStatus.BAD_REQUEST, "Mã QR không hợp lệ hoặc đã bị chỉnh sửa."),
+QR_EXPIRED(HttpStatus.BAD_REQUEST, "Mã QR đã hết hạn. Yêu cầu khách mở lại vé trên ứng dụng."),
+TICKET_CANCELLED(HttpStatus.CONFLICT, "Vé đã bị hủy."),
+TICKET_CANNOT_CANCEL(HttpStatus.CONFLICT, "Vé đã check-in, không thể hủy."),
+CHECKIN_CLOSED(HttpStatus.CONFLICT, "Sự kiện đã kết thúc, không thể check-in."),
+INVALID_FILE_TYPE(HttpStatus.BAD_REQUEST, "Chỉ chấp nhận ảnh JPEG hoặc PNG."),
+FILE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "Tệp vượt quá dung lượng cho phép (5MB)."),
+FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy tệp."),
+```
+
+Thay các `throw new RuntimeException(...)` bằng `AppException`:
+- `AdminService.createUser`: `"INVALID_ROLE"` → `ErrorCode.INVALID_ROLE`
+- `AdminService.toggleUserLock`: `VALIDATION_ERROR` → `USER_NOT_FOUND`
+- `FileStorageService`: `"PHOTO_REQUIRED"` → `ErrorCode.PHOTO_REQUIRED`, lỗi định dạng → `INVALID_FILE_TYPE`
+
+### 1.2 `GlobalExceptionHandler` – đủ các loại lỗi, giữ định dạng cũ
+
+```java
+@Slf4j
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private ResponseEntity<Map<String, Object>> body(HttpStatus status, String code, String message) {
+        Map<String, Object> b = new HashMap<>();
+        b.put("success", false);
+        b.put("errorCode", code);
+        b.put("message", message);
+        b.put("timestamp", LocalDateTime.now().toString());
+        return new ResponseEntity<>(b, status);
+    }
+
+    @ExceptionHandler(AppException.class)
+    public ResponseEntity<Map<String, Object>> handleApp(AppException ex) {
+        ErrorCode c = ex.getErrorCode();
+        return body(c.getStatus(), c.name(), ex.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
+        String msg = ex.getBindingResult().getFieldErrors().stream()
+                .map(FieldError::getDefaultMessage).findFirst()
+                .orElse(ErrorCode.VALIDATION_ERROR.getMessage());
+        return body(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", msg);
+    }
+
+    @ExceptionHandler({ ConstraintViolationException.class, HandlerMethodValidationException.class,
+            MethodArgumentTypeMismatchException.class, MissingServletRequestParameterException.class,
+            MissingServletRequestPartException.class, HttpMessageNotReadableException.class,
+            IllegalArgumentException.class })
+    public ResponseEntity<Map<String, Object>> handleBadRequest(Exception ex) {
+        return body(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", ErrorCode.VALIDATION_ERROR.getMessage());
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleTooLarge(MaxUploadSizeExceededException ex) {
+        return body(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ErrorCode.FILE_TOO_LARGE.getMessage());
+    }
+
+    // BẮT BUỘC trước khi dùng @PreAuthorize (Phase 4): nếu không, AccessDeniedException
+    // rơi vào handler Exception bên dưới và trả 500 thay vì 403.
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleDenied(AccessDeniedException ex) {
+        return body(HttpStatus.FORBIDDEN, "FORBIDDEN", ErrorCode.FORBIDDEN.getMessage());
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> handleGeneral(Exception ex) {
+        log.error("Unhandled exception", ex);          // thay cho ex.printStackTrace()
+        return body(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", ErrorCode.INTERNAL_ERROR.getMessage());
+    }
+}
+```
+
+### 1.3 Ràng buộc DTO
+
+| DTO | Thêm ràng buộc |
+|---|---|
+| `RegisterRequest` | `email`: `@Size(max=150)`; `password`: `@Pattern(regexp="^(?=.*[A-Za-z])(?=.*\\d).{8,72}$", message="Mật khẩu phải từ 8–72 ký tự, gồm cả chữ và số")`; `phone`: `@Pattern(regexp="^$\|^(\\+84\|0)\\d{9,10}$")`; `dob`: `@Past` |
+| `LoginRequest` | `email`: `@Email @Size(max=150)`; `password`: `@Size(max=72)` |
+| `UserCreateRequest` | `name`: `@Size(max=100)`; `password`: cùng `@Pattern` như đăng ký; `role`: `@Pattern(regexp="USER\|ORGANIZER")` |
+| `ProfileUpdateRequest` | `name`: `@Size(max=100)`; `phone`: như trên; `dob`: `@Past` → **và thêm `@Valid` ở `UserController.updateMyProfile`** |
+| `EventRequest` | `title`: `@Size(max=200)`; `description`: `@Size(max=5000)`; `location`: `@Size(max=255)`; `imageUrl`: `@Size(max=500) @Pattern(regexp="^$\|^/uploads/[A-Za-z0-9._/-]+$\|^https://\\S+$")`; `capacity`: `@Max(100000)`; `cancelDeadlineHours`: `@Min(0) @Max(720)`; `status`: `@Pattern(regexp="(?i)OPEN\|CLOSED")` |
+| `CheckInRequest` | `ticketCode`: `@Size(max=200) @Pattern(regexp="^[A-Za-z0-9._-]+$")` |
+
+> Ràng buộc mật khẩu mới chỉ áp dụng cho **mật khẩu tạo mới**. Tài khoản cũ vẫn đăng nhập bình thường. Ở Flutter, sửa validator trong `register_screen.dart` (và form tạo user của admin) theo cùng quy tắc để báo lỗi sớm.
+
+Với `imageUrl`, trong `EventService` kiểm tra thêm `!imageUrl.contains("..")`.
+
+### 1.4 Giới hạn phân trang (kẹp giá trị, không trả lỗi → không phá client)
+
+```java
+public final class Pages {
+    public static PageRequest of(int page, int size, Sort sort) {
+        return PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100), sort);
+    }
+}
+```
+
+Dùng ở `EventService.getOpenEvents`, `AdminService.getAllCheckIns`, `AdminService.getCheckInsByEvent`.
+
+### 1.5 Upload an toàn: kiểm tra magic bytes, tự đặt đuôi file
+
+```java
+private static String detectExtension(MultipartFile file) {
+    try (InputStream in = file.getInputStream()) {
+        byte[] h = in.readNBytes(8);
+        if (h.length >= 3 && (h[0] & 0xFF) == 0xFF && (h[1] & 0xFF) == 0xD8 && (h[2] & 0xFF) == 0xFF) return ".jpg";
+        if (h.length >= 8 && (h[0] & 0xFF) == 0x89 && h[1] == 'P' && h[2] == 'N' && h[3] == 'G') return ".png";
+        return null;
+    } catch (IOException e) {
+        return null;
+    }
+}
+
+// trong storeFile(...)
+String ext = detectExtension(file);
+if (ext == null) throw new AppException(ErrorCode.INVALID_FILE_TYPE);
+String name = UUID.randomUUID() + ext;               // bỏ hẳn originalFilename
+Path target = dir.resolve(name).normalize();
+if (!target.startsWith(dir)) throw new AppException(ErrorCode.INVALID_FILE_TYPE);
+Files.copy(file.getInputStream(), target);
+```
+
+**Kiểm tra Phase 1:** R1–R14 + gửi `phone` dài 50 ký tự → 400; `?size=100000` → tối đa 100 phần tử; upload file `.html` đổi tên thành `.png` → 400.
+
+---
+
+## Phase 2 – Ghi log truy vết (Audit log)
+
+**Mục tiêu:** mọi lần đăng nhập (thành công/thất bại), đặt/hủy vé, check-in (thành công/thất bại) được lưu **vào DB** và **vào file `logs/audit.log`**.
+
+### 2.1 Enum hành động
+
+```java
+public enum AuditAction {
+    LOGIN_SUCCESS, LOGIN_FAILED, LOGIN_LOCKED, LOGIN_RATE_LIMITED, LOGOUT, REGISTER, PASSWORD_CHANGED,
+    BOOKING_CREATED, BOOKING_FAILED, BOOKING_CANCELLED,
+    TICKET_VERIFY_FAILED, CHECKIN_SUCCESS, CHECKIN_FAILED,
+    USER_CREATED, USER_LOCK_TOGGLED, EVENT_CREATED, EVENT_UPDATED, EVENT_DELETED,
+    ACCESS_DENIED
+}
+```
+
+### 2.2 Entity `AuditLog`
+
+```java
+@Entity
+@Table(name = "audit_logs", indexes = {
+        @Index(name = "idx_audit_action_time", columnList = "action, created_at"),
+        @Index(name = "idx_audit_actor", columnList = "actor_id"),
+        @Index(name = "idx_audit_target", columnList = "target_type, target_id")
+})
+@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+public class AuditLog {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
+    // varchar thay vì ENUM của MySQL để sau này thêm hành động mới không phải ALTER bảng
+    @Enumerated(EnumType.STRING) @Column(nullable = false, columnDefinition = "varchar(40)") private AuditAction action;
+    @Column(nullable = false, length = 10) private String result;          // SUCCESS | FAILURE
+    @Column(name = "actor_id") private Long actorId;
+    @Column(name = "actor_email", length = 150) private String actorEmail;
+    @Column(name = "target_type", length = 30) private String targetType;  // USER | EVENT | TICKET
+    @Column(name = "target_id") private Long targetId;
+    @Column(name = "error_code", length = 50) private String errorCode;
+    @Column(length = 1000) private String details;
+    @Column(length = 45) private String ip;
+    @Column(name = "user_agent", length = 255) private String userAgent;
+    @Column(name = "created_at", nullable = false, updatable = false) private LocalDateTime createdAt;
+    @PrePersist void onCreate() { if (createdAt == null) createdAt = LocalDateTime.now(); }
+}
+```
+
+`AuditLogRepository extends JpaRepository<AuditLog, Long>` với `Page<AuditLog> findAllByOrderByCreatedAtDesc(Pageable)` và `Page<AuditLog> findByActionOrderByCreatedAtDesc(AuditAction, Pageable)`.
+
+### 2.3 `AuditService`: không bao giờ làm hỏng nghiệp vụ
+
+Hai quy tắc thiết kế:
+- **Thất bại** được ghi ngay trong transaction riêng (`REQUIRES_NEW`), nên vẫn còn log kể cả khi transaction nghiệp vụ rollback.
+- **Thành công** được ghi **sau khi commit** (`afterCommit`), nên không có chuyện log báo “thành công” trong khi DB đã rollback.
+
+Mọi lỗi khi ghi log đều bị nuốt và chỉ ghi ra file, không ném ra ngoài.
+
+```java
+@Service
+public class AuditService {
+    private static final Logger AUDIT = LoggerFactory.getLogger("AUDIT");
+    private final AuditLogRepository repo;
+    private final TransactionTemplate txNew;
+
+    public AuditService(AuditLogRepository repo, PlatformTransactionManager tm) {
+        this.repo = repo;
+        this.txNew = new TransactionTemplate(tm);
+        this.txNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    public void success(AuditAction a, User actor, String targetType, Long targetId, String details) {
+        AuditLog e = build(a, "SUCCESS", actor, null, targetType, targetId, null, details);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { persist(e); }
+            });
+        } else {
+            persist(e);
+        }
+    }
+
+    public void failure(AuditAction a, User actor, String emailIfNoActor, String targetType, Long targetId,
+                        String errorCode, String details) {
+        persist(build(a, "FAILURE", actor, emailIfNoActor, targetType, targetId, errorCode, details));
+    }
+
+    private AuditLog build(AuditAction a, String result, User actor, String email, String tType, Long tId,
+                           String code, String details) {
+        HttpServletRequest req = currentRequest();
+        return AuditLog.builder()
+                .action(a).result(result)
+                .actorId(actor != null ? actor.getId() : null)
+                .actorEmail(clean(actor != null ? actor.getEmail() : email, 150))
+                .targetType(tType).targetId(tId).errorCode(code)
+                .details(clean(details, 1000))
+                .ip(req != null ? req.getRemoteAddr() : null)
+                .userAgent(req != null ? clean(req.getHeader("User-Agent"), 255) : null)
+                .build();
+    }
+
+    private void persist(AuditLog e) {
+        AUDIT.info("action={} result={} actorId={} actor={} target={}:{} code={} ip={} details={}",
+                e.getAction(), e.getResult(), e.getActorId(), e.getActorEmail(),
+                e.getTargetType(), e.getTargetId(), e.getErrorCode(), e.getIp(), e.getDetails());
+        try {
+            txNew.executeWithoutResult(s -> repo.save(e));
+        } catch (Exception ex) {
+            AUDIT.error("audit_db_write_failed action={}", e.getAction(), ex);
+        }
+    }
+
+    // Chống log injection (xuống dòng giả mạo) + cắt độ dài
+    private static String clean(String s, int max) {
+        if (s == null) return null;
+        String v = s.replaceAll("[\\r\\n\\t]", "_");
+        return v.length() > max ? v.substring(0, max) : v;
+    }
+
+    private static HttpServletRequest currentRequest() {
+        return RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes sra
+                ? sra.getRequest() : null;
+    }
+}
+```
+
+> **Không bao giờ log**: mật khẩu, JWT, `qrSecret`, chữ ký QR. Chỉ log `ticketCode`, id, mã lỗi.
+> Khi chạy sau reverse proxy (Phase 7), đặt `server.forward-headers-strategy=native` để `getRemoteAddr()` trả về IP thật của client.
+
+### 2.4 Gắn log vào nghiệp vụ
+
+Mẫu chung cho service có `@Transactional`:
+
+```java
+@Transactional
+public TicketResponse book(Long eventId, User me) {
+    try {
+        TicketResponse r = doBook(eventId, me.getId());      // logic cũ chuyển vào doBook
+        audit.success(AuditAction.BOOKING_CREATED, me, "EVENT", eventId, "ticketId=" + r.getTicketId());
+        return r;
+    } catch (AppException e) {
+        audit.failure(AuditAction.BOOKING_FAILED, me, null, "EVENT", eventId, e.getErrorCode().name(), null);
+        throw e;
+    }
+}
+```
+
+| Vị trí | Ghi log |
+|---|---|
+| `AuthService.register` | `REGISTER` |
+| `AuthService.login` | `LOGIN_SUCCESS` / `LOGIN_FAILED` / `LOGIN_LOCKED` / `LOGIN_RATE_LIMITED` (xem 3.4) |
+| `AuthService.logout`, `changePassword` | `LOGOUT`, `PASSWORD_CHANGED` |
+| `BookingService.book` / `cancelTicket` | `BOOKING_CREATED` / `BOOKING_FAILED` / `BOOKING_CANCELLED` |
+| `TicketService.verifyTicket` | `TICKET_VERIFY_FAILED` (chỉ log thất bại để tránh spam) |
+| `CheckInService` | `CHECKIN_SUCCESS` (details: `manual=true/false`, `photo=...`) / `CHECKIN_FAILED` |
+| `AdminService`, `EventService` | `USER_CREATED`, `USER_LOCK_TOGGLED`, `EVENT_*` |
+| `JwtAccessDeniedHandler` | `ACCESS_DENIED` (details: method + URI), giúp phát hiện dò IDOR |
+
+Controller truyền `userDetails.getUser()` (đối tượng `User`) xuống service thay cho `getId()`. Đây là thay đổi chữ ký nội bộ, API không đổi.
+
+### 2.5 File log: `src/main/resources/logback-spring.xml`
+
+```xml
+<configuration>
+  <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+  <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+  <property name="LOG_DIR" value="${LOG_DIR:-./logs}"/>
+
+  <appender name="APP_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${LOG_DIR}/app.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+      <fileNamePattern>${LOG_DIR}/app.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+      <maxFileSize>20MB</maxFileSize>
+      <maxHistory>30</maxHistory>
+      <totalSizeCap>1GB</totalSizeCap>
+    </rollingPolicy>
+    <encoder><pattern>${FILE_LOG_PATTERN}</pattern></encoder>
+  </appender>
+
+  <appender name="AUDIT_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${LOG_DIR}/audit.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+      <fileNamePattern>${LOG_DIR}/audit.%d{yyyy-MM-dd}.log.gz</fileNamePattern>
+      <maxHistory>180</maxHistory>
+    </rollingPolicy>
+    <encoder><pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %msg%n</pattern></encoder>
+  </appender>
+
+  <logger name="AUDIT" level="INFO" additivity="false">
+    <appender-ref ref="AUDIT_FILE"/>
+    <appender-ref ref="CONSOLE"/>
+  </logger>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="APP_FILE"/>
+  </root>
+</configuration>
+```
+
+### 2.6 API xem log cho Admin (tùy chọn nhưng nên có để demo)
+
+`GET /api/admin/audit-logs?action=&page=0&size=20` → `PageResponse<AuditLogResponse>` (đã nằm dưới `/api/admin/**` nên chỉ ADMIN gọi được). Ở Flutter, thêm một tab “Nhật ký” trong `admin_home_screen.dart`.
+
+**Kiểm tra Phase 2:** đăng nhập sai 1 lần → có dòng `LOGIN_FAILED` trong `logs/audit.log` và bảng `audit_logs`; đặt vé, check-in → có `BOOKING_CREATED`, `CHECKIN_SUCCESS`; chạy R1–R14.
+
+---
+
+## Phase 3 – BCrypt + JWT + chống brute-force
+
+### 3.1 BCrypt cost 12 + tự nâng cấp hash cũ
+
+```java
+@Bean
+public PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
+```
+
+Hash cũ (cost 10) **vẫn đăng nhập được**, vì BCrypt đọc cost từ chính chuỗi hash. Để tự nâng cấp khi user đăng nhập, cho `CustomUserDetailsService` implement thêm `UserDetailsPasswordService`:
+
+```java
+@Override
+@Transactional
+public UserDetails updatePassword(UserDetails details, String newEncodedPassword) {
+    User u = ((CustomUserDetails) details).getUser();
+    u.setPassword(newEncodedPassword);
+    userRepository.save(u);
+    return new CustomUserDetails(u);
+}
+```
+
+### 3.2 JWT: thu hồi được, kiểm tra trạng thái khóa ở mọi request
+
+**a) Thêm cột `tokenVersion` vào `User`:**
+
+```java
+@Builder.Default
+@Column(name = "token_version", columnDefinition = "int not null default 0")
+private Integer tokenVersion = 0;
+```
+
+`UserRepository`:
+
+```java
+@Modifying
+@Query("update User u set u.tokenVersion = u.tokenVersion + 1 where u.id = :id")
+int bumpTokenVersion(@Param("id") Long id);
+```
+
+**b) Viết lại `JwtUtil`: secret dạng base64, có issuer, parse một lần:**
+
+```java
+@Component
+public class JwtUtil {
+    private static final String ISSUER = "eventqr-api";
+    private final SecretKey key;
+    private final long expirationMs;
+
+    public JwtUtil(@Value("${app.jwt.secret}") String secret,
+                   @Value("${app.jwt.expiration-ms}") long expirationMs) {
+        byte[] bytes = Decoders.BASE64.decode(secret);
+        if (bytes.length < 32) throw new IllegalStateException("app.jwt.secret phải >= 256 bit");
+        this.key = Keys.hmacShaKeyFor(bytes);
+        this.expirationMs = expirationMs;
+    }
+
+    public String generateToken(CustomUserDetails d) { return generateToken(d.getUser()); }
+
+    public String generateToken(User u) {
+        Date now = new Date();
+        return Jwts.builder()
+                .issuer(ISSUER)
+                .subject(u.getEmail())
+                .claim("userId", u.getId())
+                .claim("role", u.getRole().name())
+                .claim("tv", u.getTokenVersion())
+                .issuedAt(now)
+                .expiration(new Date(now.getTime() + expirationMs))
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+    }
+
+    public Optional<Claims> parse(String token) {
+        try {
+            return Optional.of(Jwts.parser().verifyWith(key).requireIssuer(ISSUER).build()
+                    .parseSignedClaims(token).getPayload());
+        } catch (JwtException | IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+}
+```
+
+**c) `JwtAuthenticationFilter` kiểm tra khóa tài khoản và `tokenVersion`:**
+
+```java
+String jwt = parseJwt(request);
+if (jwt != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+    jwtUtil.parse(jwt).ifPresent(claims ->
+        userRepository.findByEmail(claims.getSubject())
+            .filter(u -> !Boolean.FALSE.equals(u.getIsActive()))                       // bị khóa → không xác thực
+            .filter(u -> Objects.equals(u.getTokenVersion(), claims.get("tv", Integer.class))) // đã logout/đổi mk → token cũ vô hiệu
+            .ifPresent(u -> {
+                CustomUserDetails d = new CustomUserDetails(u);
+                var auth = new UsernamePasswordAuthenticationToken(d, null, d.getAuthorities());
+                auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                SecurityContextHolder.getContext().setAuthentication(auth);
+            }));
+}
+filterChain.doFilter(request, response);
+```
+
+Request không xác thực được sẽ nhận **401** qua `JwtAuthenticationEntryPoint`. Flutter đã sẵn có xử lý 401: xóa token và về màn đăng nhập.
+
+> ⚠️ Token cũ không có claim `tv` và secret đã đổi, nên **mọi người phải đăng nhập lại một lần**. Đây là hành vi mong muốn.
+
+**d) Khóa user → đá khỏi phiên ngay:** trong `AdminService.toggleUserLock`, khi chuyển sang khóa thì gọi thêm `userRepository.bumpTokenVersion(id)`.
+
+**e) API đăng xuất:**
+
+```java
+// AuthController
+@PostMapping("/logout")
+public ResponseEntity<Void> logout(@AuthenticationPrincipal CustomUserDetails me) {
+    authService.logout(me.getUser());                // bumpTokenVersion + audit LOGOUT
+    return ResponseEntity.noContent().build();
+}
+```
+
+> Tăng `tokenVersion` sẽ đăng xuất **mọi thiết bị** của user đó. Với ứng dụng soát vé, đây là hành vi an toàn và chấp nhận được.
+
+**f) Đổi mật khẩu** (để thay `admin123` và cho người dùng tự đổi):
+
+`PUT /api/users/me/password` với body `{currentPassword, newPassword}`. Xử lý: kiểm tra `passwordEncoder.matches`, sai thì `WRONG_PASSWORD`; kiểm tra policy, không đạt thì `WEAK_PASSWORD`; lưu hash mới; tăng `tokenVersion`; trả về `{ "token": "<token mới>" }` để app giữ phiên hiện tại.
+
+### 3.3 Đăng nhập: chống dò email + tài khoản admin mặc định
+
+Sửa `AuthService.login`:
+- **Xác thực mật khẩu trước, kiểm tra khóa sau.** Hiện tại code tìm email rồi báo `ACCOUNT_LOCKED` trước khi kiểm tra mật khẩu, nên kẻ tấn công biết được email nào tồn tại.
+- Chuẩn hóa email `trim().toLowerCase()` ở cả đăng ký và đăng nhập. MySQL đang dùng collation không phân biệt hoa/thường nên email cũ vẫn khớp.
+
+`DataSeeder`:
+
+```java
+@Value("${app.admin.initial-password:}") private String initialPassword;
+...
+if (!userRepository.existsByEmail("admin@gmail.com")) {
+    boolean generated = !StringUtils.hasText(initialPassword);
+    String pwd = generated ? randomPassword(16) : initialPassword;   // SecureRandom
+    // ... save admin với passwordEncoder.encode(pwd)
+    if (generated) log.warn("Đã tạo admin@gmail.com với mật khẩu tạm: {} – HÃY ĐỔI NGAY", pwd);
+}
+```
+
+Với DB hiện có (admin đang dùng `admin123`): đăng nhập rồi đổi ngay qua API 3.2f.
+
+### 3.4 Giới hạn số lần đăng nhập sai (không cần thư viện ngoài)
+
+```java
+@Component
+public class LoginAttemptService {
+    private static final int MAX_PER_ACCOUNT_IP = 5;   // 5 lần sai / email+IP / 15 phút
+    private static final int MAX_PER_IP = 30;          // 30 lần sai / IP / 15 phút
+    private static final Duration WINDOW = Duration.ofMinutes(15);
+    private final Map<String, Deque<Instant>> failures = new ConcurrentHashMap<>();
+
+    public boolean isBlocked(String email, String ip) {
+        return count("A:" + email + "|" + ip) >= MAX_PER_ACCOUNT_IP || count("I:" + ip) >= MAX_PER_IP;
+    }
+    public void onFailure(String email, String ip) { add("A:" + email + "|" + ip); add("I:" + ip); }
+    public void onSuccess(String email, String ip) { failures.remove("A:" + email + "|" + ip); }
+
+    private void add(String k) { failures.computeIfAbsent(k, x -> new ConcurrentLinkedDeque<>()).addLast(Instant.now()); }
+    private int count(String k) {
+        Deque<Instant> q = failures.get(k);
+        if (q == null) return 0;
+        Instant limit = Instant.now().minus(WINDOW);
+        while (!q.isEmpty() && q.peekFirst().isBefore(limit)) q.pollFirst();
+        return q.size();
+    }
+
+    @Scheduled(fixedRate = 600_000)
+    public void cleanup() { failures.keySet().removeIf(k -> count(k) == 0); }
+}
+```
+
+Thêm `@EnableScheduling` vào `EventQrApplication`. Khóa theo **cặp email+IP** (không khóa theo email đơn thuần) để kẻ xấu không thể cố tình khóa tài khoản người khác.
+
+`AuthService.login` hoàn chỉnh:
+
+```java
+public AuthResponse login(LoginRequest req) {
+    String email = req.getEmail().trim().toLowerCase();
+    String ip = currentIp();
+    if (attempts.isBlocked(email, ip)) {
+        audit.failure(AuditAction.LOGIN_RATE_LIMITED, null, email, "USER", null, "TOO_MANY_ATTEMPTS", null);
+        throw new AppException(ErrorCode.TOO_MANY_ATTEMPTS);
+    }
+    try {
+        Authentication auth = authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(email, req.getPassword()));
+        User user = ((CustomUserDetails) auth.getPrincipal()).getUser();
+        if (Boolean.FALSE.equals(user.getIsActive())) {
+            audit.failure(AuditAction.LOGIN_LOCKED, user, null, "USER", user.getId(), "ACCOUNT_LOCKED", null);
+            throw new AppException(ErrorCode.ACCOUNT_LOCKED);
+        }
+        attempts.onSuccess(email, ip);
+        audit.success(AuditAction.LOGIN_SUCCESS, user, "USER", user.getId(), null);
+        return AuthResponse.builder().token(jwtUtil.generateToken(user)).role(user.getRole())
+                .userId(user.getId()).name(user.getName()).email(user.getEmail()).build();
+    } catch (AuthenticationException e) {
+        attempts.onFailure(email, ip);
+        audit.failure(AuditAction.LOGIN_FAILED, null, email, "USER", null, "INVALID_CREDENTIALS", null);
+        throw new AppException(ErrorCode.INVALID_CREDENTIALS);
+    }
+}
+```
+
+> Bộ đếm lưu trong RAM, phù hợp khi chạy 1 instance. Nếu chạy nhiều instance thì chuyển sang Redis hoặc Bucket4j.
+
+### 3.5 Flutter
+
+- Thêm `AuthRepository.logout()`: gọi `POST /api/auth/logout` (bỏ qua lỗi), sau đó `tokenStorage.clear()`, `PaintingBinding.instance.imageCache.clear()`, `setRole(AuthRole.guest)`.
+- Thay 3 chỗ đăng xuất (`admin_home_screen.dart`, `organizer_home_screen.dart`, `profile_screen.dart`) bằng lời gọi hàm này.
+- Cập nhật validator mật khẩu ở form đăng ký và form tạo user của admin.
+
+**Kiểm tra Phase 3:** R1–R14 và thêm các ca sau.
+- Sửa 1 ký tự trong token → 401.
+- Đăng xuất xong dùng lại token cũ → 401.
+- Admin khóa user đang đăng nhập → request kế tiếp của user đó trả 401.
+- Sai mật khẩu 6 lần → 429.
+- Trong DB, hash của user vừa đăng nhập bắt đầu bằng `$2a$12$`.
+
+---
+
+## Phase 4 – RBAC, Spring Security, chống IDOR
+
+### 4.1 Mô hình phân công: organizer chỉ thao tác sự kiện được giao
+
+**Entity `EventStaff`** (bảng riêng, tránh `@ManyToMany` gây lỗi lazy/`hashCode` với Lombok `@Data`):
+
+```java
+@Entity
+@Table(name = "event_staff",
+       uniqueConstraints = @UniqueConstraint(name = "uq_event_staff", columnNames = {"event_id", "user_id"}))
+@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+public class EventStaff {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false) @JoinColumn(name = "event_id") private Event event;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false) @JoinColumn(name = "user_id") private User user;
+}
+```
+
+```java
+public interface EventStaffRepository extends JpaRepository<EventStaff, Long> {
+    boolean existsByEventIdAndUserId(Long eventId, Long userId);
+
+    @Query("select s.event from EventStaff s where s.user.id = :userId order by s.event.startTime desc")
+    List<Event> findEventsOfStaff(@Param("userId") Long userId);
+
+    @Query("select s.user.id from EventStaff s where s.event.id = :eventId")
+    List<Long> findStaffIds(@Param("eventId") Long eventId);
+
+    @Modifying @Query("delete from EventStaff s where s.event.id = :eventId")
+    void deleteByEventId(@Param("eventId") Long eventId);
+}
+```
+
+**Một điểm kiểm tra quyền duy nhất**, dùng lại ở mọi nơi:
+
+```java
+@Service
+@RequiredArgsConstructor
+public class EventAccessService {
+    private final EventStaffRepository staffRepo;
+
+    public void assertCanOperate(Long eventId, User user) {
+        if (user.getRole() == Role.ADMIN) return;
+        if (user.getRole() == Role.ORGANIZER && staffRepo.existsByEventIdAndUserId(eventId, user.getId())) return;
+        throw new AppException(ErrorCode.NOT_EVENT_STAFF);
+    }
+}
+```
+
+**Áp dụng:**
+
+| Chỗ sửa | Thay đổi |
+|---|---|
+| `OrganizerService.getMyEvents` | `findAll()` → `staffRepo.findEventsOfStaff(me.getId())` |
+| `OrganizerService.getEventAttendees` | gọi `assertCanOperate(eventId, me)` ở dòng đầu |
+| `TicketService.verifyTicket` | gọi `assertCanOperate(eventId, me)` **trước** khi tra vé (tránh lộ vé có tồn tại hay không) |
+| `CheckInService` (cả 2 hàm) | như trên (sẽ gom ở Phase 5) |
+| `EventService.deleteEvent` | gọi `staffRepo.deleteByEventId(id)` trước khi xóa sự kiện |
+
+**Giữ tương thích dữ liệu và luồng cũ:**
+- Script migration (Phụ lục B, mục 1) **gán mọi ORGANIZER hiện có vào mọi sự kiện hiện có**, nên organizer cũ vẫn thấy và quét được như trước.
+- `EventRequest` thêm field **tùy chọn** `List<Long> staffIds`:
+  - Khi **tạo** sự kiện: nếu `staffIds == null` thì gán tất cả ORGANIZER đang hoạt động (giữ hành vi cũ). Nếu có thì chỉ gán những người được chọn. Mỗi id phải là user role ORGANIZER, nếu không thì trả `VALIDATION_ERROR`.
+  - Khi **sửa**: `null` thì giữ nguyên; có giá trị thì thay toàn bộ danh sách.
+- Thêm `GET /api/admin/events/{id}/staff` → `List<Long>` để form sửa điền sẵn.
+- Flutter (`admin_home_screen.dart`, form tạo/sửa sự kiện): thêm ô chọn nhiều organizer (lấy danh sách từ `/api/admin/users` lọc role `ORGANIZER`) và gửi `staffIds`. Nếu không chọn thì không gửi field.
+
+> Lưu ý hành vi mới: organizer **tạo sau** khi sự kiện đã có sẽ không tự động được gán. Admin cần gán qua form sửa sự kiện.
+
+**Tiện tối ưu luôn (không đổi response):**
+- `getEventAttendees` đang N+1 (mỗi người tham dự lại query toàn bộ check-in). Sửa thành 1 query lấy vé theo sự kiện (`@EntityGraph("booking.user")`) cộng 1 query lấy check-in, rồi ghép bằng `Map<ticketId, CheckIn>`.
+- `getMyEvents` đếm check-in bằng `countByTicketBookingEventId` thay vì `findBy...().size()`.
+- Ba đoạn map `CheckInHistoryResponse` lặp lại (AdminService ×2, OrganizerService) → gom vào `static CheckInHistoryResponse from(CheckIn ci)`.
+
+### 4.2 Ảnh check-in riêng tư (đang public qua `/uploads/**`)
+
+1. `FileStorageService.store(MultipartFile, Category)` với `enum Category { EVENT_IMAGE, CHECKIN_PHOTO }`:
+   - `EVENT_IMAGE` → `./uploads/events/<uuid>.jpg` → URL `/uploads/events/<uuid>.jpg` (công khai như cũ).
+   - `CHECKIN_PHOTO` → `./private-uploads/checkins/<uuid>.jpg` (**ngoài** thư mục được phục vụ tĩnh) → URL `/api/files/checkins/<uuid>.jpg`.
+2. Controller mới:
+   ```java
+   @GetMapping("/api/files/checkins/{filename:.+}")
+   public ResponseEntity<Resource> checkinPhoto(@PathVariable String filename,
+                                                @AuthenticationPrincipal CustomUserDetails me) {
+       return fileAccessService.loadCheckinPhoto(filename, me.getUser());
+       // service @Transactional(readOnly = true):
+       //  - filename phải khớp ^[0-9a-f-]{36}\.(jpg|png)$, nếu không thì FILE_NOT_FOUND (chống path traversal)
+       //  - checkInRepository.findByPhotoUrl("/api/files/checkins/" + filename) → không có thì FILE_NOT_FOUND
+       //  - eventAccess.assertCanOperate(eventId của check-in đó, me)
+       //  - trả Resource kèm Content-Type image/jpeg|png và Cache-Control: private, max-age=300
+   }
+   ```
+3. Di chuyển ảnh cũ và cập nhật `photo_url` theo **Phụ lục B, mục 2**.
+4. Flutter: tạo widget `AuthNetworkImage` gắn header `Authorization`, dùng thay `Image.network` **chỉ ở 4 chỗ hiển thị `photoUrl`**: `admin_home_screen.dart` (2 chỗ) và `organizer_history_screen.dart` (2 chỗ). Ảnh sự kiện giữ nguyên.
+   ```dart
+   class AuthNetworkImage extends ConsumerWidget {
+     final String path; final double? width; final double? height; final BoxFit? fit;
+     const AuthNetworkImage(this.path, {super.key, this.width, this.height, this.fit});
+
+     @override
+     Widget build(BuildContext context, WidgetRef ref) {
+       return FutureBuilder<String?>(
+         future: ref.read(tokenStorageProvider).read(),
+         builder: (context, snap) {
+           if (snap.connectionState != ConnectionState.done) {
+             return SizedBox(width: width, height: height,
+                 child: const Center(child: CircularProgressIndicator(strokeWidth: 2)));
+           }
+           return Image.network('${AppConfig.baseUrl}$path',
+               headers: {'Authorization': 'Bearer ${snap.data}'},
+               width: width, height: height, fit: fit,
+               errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
+         },
+       );
+     }
+   }
+   ```
+
+### 4.3 `SecurityConfig`: từ chối mặc định, CORS trong chuỗi bảo mật
+
+```java
+http.csrf(AbstractHttpConfigurer::disable)            // API stateless dùng Bearer token → không cần CSRF
+    .cors(Customizer.withDefaults())                   // dùng bean CorsConfigurationSource bên dưới
+    .exceptionHandling(e -> e.authenticationEntryPoint(unauthorizedHandler).accessDeniedHandler(accessDeniedHandler))
+    .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+    .authorizeHttpRequests(auth -> auth
+        .requestMatchers("/error").permitAll()
+        .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
+        .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()                       // chỉ còn ảnh sự kiện
+        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll() // prod đã tắt springdoc
+        .requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()
+        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+        .requestMatchers(HttpMethod.GET, "/api/files/checkins/**").hasAnyRole("ORGANIZER", "ADMIN")
+        .requestMatchers(HttpMethod.GET, "/api/tickets/verify").hasRole("ORGANIZER")
+        .requestMatchers(HttpMethod.POST, "/api/check-ins", "/api/check-ins/with-photo").hasRole("ORGANIZER")
+        .requestMatchers("/api/organizer/**").hasRole("ORGANIZER")
+        .requestMatchers(HttpMethod.GET, "/api/events/*/attendees").hasAnyRole("ORGANIZER", "ADMIN")
+        .requestMatchers(HttpMethod.POST, "/api/events/*/book").hasRole("USER")
+        .requestMatchers(HttpMethod.POST, "/api/events").hasRole("ADMIN")
+        .requestMatchers(HttpMethod.PUT, "/api/events/*").hasRole("ADMIN")
+        .requestMatchers(HttpMethod.DELETE, "/api/events/*").hasRole("ADMIN")
+        .requestMatchers(HttpMethod.GET, "/api/events", "/api/events/*").hasAnyRole("USER", "ORGANIZER", "ADMIN")
+        .requestMatchers("/api/tickets/**", "/api/bookings/**").hasRole("USER")
+        .requestMatchers("/api/users/me", "/api/users/me/**").authenticated()
+        .anyRequest().denyAll());                      // endpoint chưa khai báo → từ chối
+```
+
+> Trước khi đổi sang `denyAll()`, đối chiếu danh sách endpoint bên trên với **mọi** lời gọi `_dio.get/post/put/delete` trong Flutter (đã đủ 23 lời gọi hiện có), rồi chạy R1–R14.
+
+CORS (xóa `CorsConfig.java`, thay bằng bean):
+
+```java
+@Bean
+CorsConfigurationSource corsConfigurationSource(@Value("${app.cors.allowed-origins}") List<String> origins) {
+    CorsConfiguration c = new CorsConfiguration();
+    c.setAllowedOriginPatterns(origins);          // ví dụ: http://localhost:[*]
+    c.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+    c.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    c.setAllowCredentials(false);                  // JWT đi qua header, không dùng cookie
+    c.setMaxAge(3600L);
+    UrlBasedCorsConfigurationSource src = new UrlBasedCorsConfigurationSource();
+    src.registerCorsConfiguration("/**", c);
+    return src;
+}
+```
+
+### 4.4 Phân quyền 2 lớp với `@PreAuthorize`
+
+Đã có `@EnableMethodSecurity`. Gắn annotation ở cấp class/method (handler `AccessDeniedException` từ Phase 1 đảm bảo trả 403):
+
+| Controller | Annotation |
+|---|---|
+| `AdminController` | `@PreAuthorize("hasRole('ADMIN')")` trên class |
+| `CheckInController` | `@PreAuthorize("hasRole('ORGANIZER')")` trên class |
+| `TicketController.verifyTicket` | `@PreAuthorize("hasRole('ORGANIZER')")` |
+| `TicketController.getMyTickets/getTicketDetail`, `BookingController` | `@PreAuthorize("hasRole('USER')")` |
+| `EventController.create/update/delete` | `@PreAuthorize("hasRole('ADMIN')")` |
+| `OrganizerController.getMyEvents/getRecentCheckIns` | `@PreAuthorize("hasRole('ORGANIZER')")` |
+| `OrganizerController.getEventAttendees` | `@PreAuthorize("hasAnyRole('ORGANIZER','ADMIN')")` |
+
+### 4.5 Giảm lộ dữ liệu cá nhân (khuyến nghị)
+
+`TicketVerifyResponse` đang trả `phone` và `dob` đầy đủ. Nên che bớt số điện thoại (`09****1234`). Chỉ trả `dob` nếu màn hình đối chiếu danh tính thực sự cần.
+
+**Kiểm tra Phase 4:** R1–R14 và thêm các ca sau.
+- Organizer A **không được gán** sự kiện X gọi `/api/events/X/attendees` → 403 `NOT_EVENT_STAFF`.
+- Organizer A quét vé của sự kiện X → 403.
+- Gọi URL ảnh check-in không kèm token → 401. Organizer không được gán → 403.
+- Gọi endpoint không tồn tại → 403.
+
+---
+
+## Phase 5 – QR duy nhất, trạng thái vé, chống Replay & Double check-in
+
+### 5.1 Mã vé ngẫu nhiên đủ mạnh (60 bit), có thử lại khi trùng
+
+```java
+@Component
+public class TicketCodeGenerator {
+    private static final char[] ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray(); // Crockford Base32
+    private final SecureRandom random = new SecureRandom();
+
+    /** Ví dụ: EVT-2026-K7QM-4XRT-9BZD (12 ký tự ngẫu nhiên = 60 bit) */
+    public String newTicketCode() {
+        StringBuilder sb = new StringBuilder("EVT-").append(Year.now().getValue()).append('-');
+        for (int i = 0; i < 12; i++) {
+            if (i > 0 && i % 4 == 0) sb.append('-');
+            sb.append(ALPHABET[random.nextInt(ALPHABET.length)]);
+        }
+        return sb.toString();
+    }
+
+    /** Bí mật riêng của từng vé để ký QR động (32 byte) */
+    public String newQrSecret() {
+        byte[] b = new byte[32];
+        random.nextBytes(b);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
+}
+```
+
+`TicketRepository` thêm `boolean existsByTicketCode(String code)`. `BookingService`:
+
+```java
+private String uniqueCode() {
+    for (int i = 0; i < 5; i++) {
+        String c = codeGen.newTicketCode();
+        if (!ticketRepository.existsByTicketCode(c)) return c;
+    }
+    throw new AppException(ErrorCode.INTERNAL_ERROR);
+}
+```
+
+Ràng buộc `UNIQUE(ticket_code)` trong DB vẫn là chốt chặn cuối cùng.
+
+### 5.2 QR động ký HMAC: chống chụp màn hình dùng lại
+
+**Thiết kế:**
+- Mỗi vé có `qrSecret` riêng. Chỉ **chủ vé** nhận được secret này (qua `TicketResponse`). Organizer và admin không bao giờ thấy.
+- App sinh nội dung QR theo cửa sổ 30 giây: `EQR1.<ticketCode>.<window>.<sig>`, trong đó `window = floor(epochSeconds / 30)` và `sig = base64url(HMAC-SHA256(qrSecret, ticketCode + "." + window))[0..16 byte]`.
+- Server kiểm tra chữ ký (so sánh constant-time) và độ tươi của `window`. Ảnh chụp QR sẽ hết hạn sau khoảng 3 phút.
+- Chọn thiết kế **tự sinh trên máy (giống TOTP)** thay vì gọi server lấy QR mới, để khách vẫn hiển thị được QR khi mạng ở cổng sự kiện yếu.
+- Mỗi vé vẫn chỉ check-in **một lần** (5.4). QR động chỉ chặn việc dùng lại ảnh chụp **trước** khi chủ vé đến cổng.
+
+**Backend:**
+
+`Ticket` thêm cột:
+
+```java
+@Column(name = "qr_secret", length = 64)
+private String qrSecret;            // null với vé cũ cho tới khi chạy migration 5.6
+```
+
+`TicketResponse` thêm `private String qrSecret;` và `.qrSecret(ticket.getQrSecret())`. Field này chỉ dùng ở các endpoint của chủ vé (`/tickets/me`, `/tickets/{id}`, `/bookings/me`, `book`), và các endpoint này đều đã kiểm tra chủ sở hữu.
+
+```java
+@Service
+public class QrTokenService {
+    public static final String PREFIX = "EQR1.";
+    @Value("${app.qr.step-seconds:30}") private long step;
+    @Value("${app.qr.max-past-steps:6}") private long maxPast;      // ~3 phút: đủ thời gian xem thông tin + chụp ảnh
+    @Value("${app.qr.max-future-steps:2}") private long maxFuture;  // bù lệch đồng hồ điện thoại
+    @Value("${app.checkin.allow-manual-code:true}") private boolean allowManual;
+
+    public record Parsed(String ticketCode, boolean manual, String raw) {}
+
+    public Parsed parse(String raw) {
+        String v = raw == null ? "" : raw.trim();
+        if (v.startsWith(PREFIX)) {
+            String[] p = v.split("\\.");
+            if (p.length != 4) throw new AppException(ErrorCode.QR_INVALID);
+            return new Parsed(p[1], false, v);
+        }
+        // Mã nhập tay hoặc QR tĩnh của app phiên bản cũ
+        if (!allowManual) throw new AppException(ErrorCode.QR_INVALID);
+        return new Parsed(v.toUpperCase(), true, v);
+    }
+
+    public void verify(Parsed parsed, Ticket ticket) {
+        if (parsed.manual()) return;
+        String[] p = parsed.raw().split("\\.");
+        long window;
+        try { window = Long.parseLong(p[2]); } catch (NumberFormatException e) { throw new AppException(ErrorCode.QR_INVALID); }
+        if (ticket.getQrSecret() == null) throw new AppException(ErrorCode.QR_INVALID);
+        String expected = sign(ticket.getQrSecret(), ticket.getTicketCode(), window);
+        if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII), p[3].getBytes(StandardCharsets.US_ASCII)))
+            throw new AppException(ErrorCode.QR_INVALID);
+        long now = Instant.now().getEpochSecond() / step;
+        if (window < now - maxPast || window > now + maxFuture) throw new AppException(ErrorCode.QR_EXPIRED);
+    }
+
+    static String sign(String secretB64, String code, long window) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(Base64.getUrlDecoder().decode(secretB64), "HmacSHA256"));
+            byte[] full = mac.doFinal((code + "." + window).getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(full, 16));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+```
+
+**Flutter (phía khán giả):**
+
+`pubspec.yaml` thêm `crypto: ^3.0.3` (gói này đã có sẵn dạng transitive). `TicketResponse` (Dart) thêm `final String? qrSecret;` → `qrSecret: json['qrSecret']`.
+
+```dart
+// lib/features/tickets/domain/qr_payload.dart
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+
+String buildQrPayload(String ticketCode, String qrSecret, int epochSeconds) {
+  final window = epochSeconds ~/ 30;
+  final key = base64Url.decode(base64Url.normalize(qrSecret));
+  final mac = Hmac(sha256, key).convert(utf8.encode('$ticketCode.$window')).bytes;
+  final sig = base64Url.encode(mac.sublist(0, 16)).replaceAll('=', '');
+  return 'EQR1.$ticketCode.$window.$sig';
+}
+```
+
+```dart
+// Widget QR tự làm mới, thay QrImageView trong my_tickets_screen.dart
+class DynamicTicketQr extends StatefulWidget {
+  final TicketResponse ticket;
+  const DynamicTicketQr({super.key, required this.ticket});
+  @override State<DynamicTicketQr> createState() => _DynamicTicketQrState();
+}
+
+class _DynamicTicketQrState extends State<DynamicTicketQr> {
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+  @override
+  void dispose() { _timer?.cancel(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.ticket;
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final data = t.qrSecret == null ? t.ticketCode : buildQrPayload(t.ticketCode, t.qrSecret!, now);
+    return Column(children: [
+      QrImageView(data: data, size: 220),
+      if (t.qrSecret != null) Text('Mã tự làm mới sau ${30 - now % 30}s'),
+    ]);
+  }
+}
+```
+
+**Flutter (phía organizer):**
+- `qr_scanner_screen.dart` **không cần sửa**, vì vẫn gửi nguyên chuỗi quét được làm `ticketCode`.
+- `organizer_repository.dart`: đổi chuỗi query nối tay sang `queryParameters: {'code': code, 'eventId': eventId}` (và tương tự với `with-photo`) để mã hóa URL đúng chuẩn.
+- `checkin_preview_screen.dart`: khi chuyển sang màn kết quả, dùng `_ticketInfo?['ticketCode'] ?? widget.ticketCode` để hiển thị mã vé gọn thay vì cả chuỗi QR.
+
+### 5.3 Gom kiểm tra trạng thái vé vào **một** chỗ
+
+Hiện có 3 bản sao logic trong `verifyTicket`, `checkIn` và `checkInWithPhoto`. Gom lại:
+
+```java
+@Service
+@RequiredArgsConstructor
+public class TicketGate {
+    private final TicketRepository ticketRepository;
+    private final QrTokenService qr;
+    private final EventAccessService access;
+    @Value("${app.checkin.open-before-hours:4}") private long openBeforeHours;
+    @Value("${app.checkin.close-after-hours:0}") private long closeAfterHours;
+
+    public record Admitted(Ticket ticket, boolean manual) {}
+
+    public Admitted inspect(String raw, Long eventId, User operator) {
+        access.assertCanOperate(eventId, operator);                       // IDOR
+        QrTokenService.Parsed p = qr.parse(raw);
+        Ticket t = ticketRepository.findByTicketCode(p.ticketCode())
+                .orElseThrow(() -> new AppException(ErrorCode.TICKET_NOT_FOUND));
+        qr.verify(p, t);                                                  // chữ ký + hạn QR (Replay)
+        Event e = t.getBooking().getEvent();
+        if (!e.getId().equals(eventId)) throw new AppException(ErrorCode.TICKET_WRONG_EVENT);
+        if (t.getBooking().getStatus() != BookingStatus.CONFIRMED) throw new AppException(ErrorCode.TICKET_CANCELLED);
+        LocalDateTime now = LocalDateTime.now();
+        if (now.isBefore(e.getStartTime().minusHours(openBeforeHours))) throw new AppException(ErrorCode.CHECKIN_TOO_EARLY);
+        if (now.isAfter(e.getEndTime().plusHours(closeAfterHours))) throw new AppException(ErrorCode.CHECKIN_CLOSED);
+        if (t.getStatus() != TicketStatus.VALID) throw new AppException(ErrorCode.TICKET_ALREADY_CHECKED_IN);
+        return new Admitted(t, p.manual());
+    }
+}
+```
+
+- `TicketService.verifyTicket(code, eventId, me)` → `gate.inspect(...)` rồi map sang `TicketVerifyResponse` như cũ. Bắt `AppException` để audit `TICKET_VERIFY_FAILED`.
+- `CheckInService`: gộp 2 hàm thành `doCheckIn(raw, eventId, photoOrNull, me)`. Hai endpoint cũ vẫn giữ nguyên và chỉ gọi `doCheckIn`.
+
+> `CHECKIN_CLOSED` là quy tắc mới: sau giờ kết thúc sự kiện thì không check-in được nữa. Nếu đang demo với sự kiện đã qua, tăng `app.checkin.close-after-hours`.
+
+### 5.4 Double check-in: giữ 3 lớp hiện có, dọn file ảnh khi thất bại
+
+Giữ nguyên ba lớp đang hoạt động tốt: kiểm tra `status == VALID`, `@Version` (optimistic lock) và `UNIQUE(ticket_id)` ở `check_ins`. Bổ sung:
+
+```java
+String photoUrl = photo != null ? storage.store(photo, Category.CHECKIN_PHOTO) : null;
+try {
+    ticket.setStatus(TicketStatus.CHECKED_IN);
+    CheckIn ci = checkInRepository.save(CheckIn.builder().ticket(ticket).checkedInBy(me).photoUrl(photoUrl).build());
+    ticketRepository.saveAndFlush(ticket);         // kích hoạt kiểm tra @Version ngay lập tức
+    audit.success(AuditAction.CHECKIN_SUCCESS, me, "TICKET", ticket.getId(), "manual=" + admitted.manual());
+    return ...;
+} catch (ObjectOptimisticLockingFailureException | DataIntegrityViolationException ex) {
+    storage.deleteQuietly(photoUrl);               // không để lại ảnh mồ côi
+    audit.failure(AuditAction.CHECKIN_FAILED, me, null, "TICKET", ticket.getId(), "TICKET_ALREADY_CHECKED_IN", "race");
+    throw new AppException(ErrorCode.TICKET_ALREADY_CHECKED_IN);
+}
+```
+
+### 5.5 Hủy vé mềm (soft-cancel), giữ lịch sử phục vụ truy vết
+
+Hiện tại hủy vé là **xóa cứng** ticket và booking, nên mất dấu vết. Chuyển sang soft-cancel nhưng **không cần đổi schema**, vì `BookingStatus.CANCELLED` đã có sẵn trong cả DB lẫn code, và `TicketResponse` đã tự trả `"CANCELLED"` khi booking bị hủy.
+
+> Không dùng `TicketStatus.CANCELLED`: cột `tickets.status` trong DB là `ENUM('VALID','CHECKED_IN')`. Muốn dùng giá trị này thì phải `ALTER TABLE` trước.
+
+`BookingService.cancelTicket`:
+
+```java
+if (!booking.getUser().getId().equals(me.getId())) throw new AppException(ErrorCode.FORBIDDEN);
+if (booking.getStatus() == BookingStatus.CANCELLED) return;
+if (ticket.getStatus() == TicketStatus.CHECKED_IN) throw new AppException(ErrorCode.TICKET_CANNOT_CANCEL); // trước đây gây lỗi FK → 500
+// (giữ nguyên kiểm tra hạn hủy)
+booking.setStatus(BookingStatus.CANCELLED);
+ticket.setQrSecret(codeGen.newQrSecret());         // vô hiệu hóa QR đang hiển thị
+audit.success(AuditAction.BOOKING_CANCELLED, me, "TICKET", ticket.getId(), null);
+```
+
+`BookingService.book`: đặt lại sau khi hủy thì **tái kích hoạt** booking cũ, vì DB có `UNIQUE(user_id, event_id)`:
+
+```java
+Optional<Booking> existing = bookingRepository.findByUserIdAndEventId(userId, eventId);
+if (existing.isPresent() && existing.get().getStatus() == BookingStatus.CONFIRMED)
+    throw new AppException(ErrorCode.ALREADY_REGISTERED);
+// ... (giữ nguyên các kiểm tra: OPEN, chưa hết hạn, còn chỗ) ...
+final Booking booking = existing.orElseGet(() -> Booking.builder().user(userRepository.getReferenceById(userId)).event(event).build());
+booking.setStatus(BookingStatus.CONFIRMED);
+bookingRepository.save(booking);
+Ticket ticket = ticketRepository.findByBookingId(booking.getId())
+        .orElseGet(() -> Ticket.builder().booking(booking).version(0L).build());
+ticket.setTicketCode(uniqueCode());                // cấp mã mới, mã cũ vô hiệu
+ticket.setQrSecret(codeGen.newQrSecret());
+ticket.setStatus(TicketStatus.VALID);
+ticketRepository.save(ticket);
+```
+
+Các chỗ phải sửa theo để **không đổi giao diện**:
+
+| Chỗ | Sửa |
+|---|---|
+| `TicketService.getMyTickets` | chỉ lấy vé có booking `CONFIRMED` (`findByBookingUserIdAndBookingStatus`), nên vé đã hủy vẫn “biến mất” như trước |
+| `BookingService.getMyBookings` | dùng luôn query trên, bỏ vòng lặp O(n²) |
+| `EventService.deleteEvent` | trước khi xóa sự kiện: xóa `event_staff`, rồi vé và booking **đã hủy** của sự kiện (`@Modifying` JPQL: `delete from Ticket t where t.booking.id in (select b.id from Booking b where b.event.id = :id)`, sau đó `delete from Booking b where b.event.id = :id`) |
+| Đếm chỗ / danh sách người tham dự | đã lọc `CONFIRMED`, không cần sửa |
+
+### 5.6 Migration vé cũ (chạy một lần)
+
+```java
+@Component
+@ConditionalOnProperty(name = "app.migration.harden-tickets", havingValue = "true")
+@RequiredArgsConstructor
+@Slf4j
+public class TicketHardeningMigration implements CommandLineRunner {
+    private final TicketRepository ticketRepository;
+    private final TicketCodeGenerator gen;
+
+    @Override
+    @Transactional
+    public void run(String... args) {
+        int n = 0;
+        for (Ticket t : ticketRepository.findAll()) {
+            boolean changed = false;
+            if (t.getQrSecret() == null) { t.setQrSecret(gen.newQrSecret()); changed = true; }
+            if (t.getStatus() == TicketStatus.VALID && t.getTicketCode().matches("EVT-\\d{4}-[0-9A-F]{5}")) {
+                String c;
+                do { c = gen.newTicketCode(); } while (ticketRepository.existsByTicketCode(c));
+                t.setTicketCode(c);
+                changed = true;
+            }
+            if (changed) n++;
+        }
+        log.info("TicketHardeningMigration: cập nhật {} vé", n);
+    }
+}
+```
+
+Chạy một lần với `--app.migration.harden-tickets=true`, sau đó tắt. App luôn lấy vé từ server, nên người dùng sẽ tự thấy QR mới. Ảnh chụp QR cũ sẽ mất hiệu lực, đây là hành vi mong muốn.
+
+### 5.7 Siết chặt sau khi mọi người đã cập nhật app
+
+Khi tất cả thiết bị đã dùng app có QR động, cân nhắc đặt `app.checkin.allow-manual-code=false` (chặn hẳn đường QR tĩnh/nhập tay). Nếu vẫn giữ nhập tay cho trường hợp điện thoại khách hết pin, mọi lần nhập tay đều đã được ghi `CHECKIN_SUCCESS manual=true` để hậu kiểm.
+
+**Kiểm tra Phase 5:** R1–R14 và thêm các ca sau.
+- Chụp màn hình QR, đợi hơn 4 phút rồi quét → `QR_EXPIRED`.
+- Sửa 1 ký tự trong chuỗi QR → `QR_INVALID`.
+- Hai máy quét cùng lúc 1 vé → đúng 1 máy thành công.
+- Hủy vé rồi quét → `TICKET_CANCELLED`.
+- Hủy rồi đặt lại → vé mới với mã mới.
+- Vé đã check-in thì không hủy được.
+
+---
+
+## Phase 6 – Flutter Secure Storage & Android Keystore
+
+### 6.1 `TokenStorage`: cấu hình tường minh
+
+```dart
+class TokenStorage {
+  static const _key = 'jwt_token';
+  static const _roleKey = 'user_role';
+
+  static const _storage = FlutterSecureStorage(
+    // Android: flutter_secure_storage 10.x mặc định mã hóa bằng khóa nằm trong Android Keystore.
+    // Trước khi thêm tham số cho AndroidOptions, đối chiếu README đúng phiên bản trong pubspec.lock.
+    aOptions: AndroidOptions(),
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+  );
+  // ... giữ nguyên save/read/saveRole/readRole/clear
+}
+```
+
+`event_ticket_app/android/app/build.gradle.kts`: Keystore AES đầy đủ từ API 23 trở lên, nên đặt:
+
+```kotlin
+minSdk = maxOf(flutter.minSdkVersion, 23)
+```
+
+### 6.2 Chặn sao lưu dữ liệu ứng dụng
+
+`AndroidManifest.xml` (thẻ `<application>`):
+
+```xml
+android:allowBackup="false"
+android:fullBackupContent="false"
+android:dataExtractionRules="@xml/data_extraction_rules"
+```
+
+`android/app/src/main/res/xml/data_extraction_rules.xml` (Android 12+):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup><exclude domain="sharedpref" path="."/></cloud-backup>
+    <device-transfer><exclude domain="sharedpref" path="."/></device-transfer>
+</data-extraction-rules>
+```
+
+### 6.3 Chỉ gắn token khi gọi đúng server
+
+Trong interceptor `api_client.dart`:
+
+```dart
+onRequest: (options, handler) async {
+  final apiHost = Uri.parse(AppConfig.baseUrl).host;
+  final token = await storage.read();
+  if (token != null && options.uri.host == apiHost) {
+    options.headers['Authorization'] = 'Bearer $token';
+  }
+  handler.next(options);
+},
+```
+
+### 6.4 Vòng đời token
+
+- Đăng xuất: dùng `AuthRepository.logout()` (Phase 3.5). Hàm này thu hồi token phía server rồi mới xóa trên máy.
+- Hiện app luôn mở ở `/login` nhưng token cũ vẫn nằm trong storage mà không ai dùng. Chọn **một** trong hai cách:
+  - (a) Khôi phục phiên: trong `main()` đọc token → gọi `GET /api/users/me` → lấy `role` **từ server** để `setRole`. Nếu 401 thì `clear()`.
+  - (b) Gọi `clear()` ngay khi khởi động.
+- Role lưu trong storage **chỉ dùng để điều hướng giao diện**. Mọi quyền thật do server kiểm tra (Phase 4).
+
+### 6.5 Bản release
+
+- Tạo keystore ký release riêng (`key.properties` + `.jks` đã được ignore ở Phase 0), thay `signingConfig = signingConfigs.getByName("debug")`.
+- Build có làm rối mã: `flutter build apk --release --obfuscate --split-debug-info=build/symbols`.
+- (Tùy chọn) đổi `applicationId` khỏi `com.example...`.
+
+**Kiểm tra Phase 6:**
+- `adb shell run-as <applicationId> cat shared_prefs/FlutterSecureStorage.xml` → chỉ thấy dữ liệu đã mã hóa, không thấy JWT dạng rõ.
+- `adb backup` không lấy được dữ liệu.
+- Đăng xuất → đăng nhập lại bình thường.
+
+---
+
+## Phase 7 – HTTPS/TLS toàn tuyến
+
+### 7.1 Tạo chứng chỉ cho môi trường dev bằng mkcert
+
+```powershell
+winget install FiloSottile.mkcert        # hoặc: choco install mkcert
+mkcert -install
+cd backend; New-Item -ItemType Directory -Force certs | Out-Null
+mkcert -pkcs12 -p12-file certs/eventqr-dev.p12 localhost 127.0.0.1 10.0.2.2 <IP-LAN-may-ban>
+mkcert -CAROOT                           # thư mục chứa rootCA.pem
+```
+
+- File `.p12` có mật khẩu mặc định là `changeit`.
+- Copy **`rootCA.pem`** (chứng chỉ công khai) sang `event_ticket_app/assets/certs/dev_root_ca.pem`.
+- **Tuyệt đối không copy `rootCA-key.pem`.**
+
+### 7.2 Spring Boot chạy HTTPS
+
+`application-https.properties`:
+
+```properties
+server.port=8443
+server.ssl.enabled=true
+server.ssl.key-store=file:./certs/eventqr-dev.p12
+server.ssl.key-store-type=PKCS12
+server.ssl.key-store-password=${SSL_KEYSTORE_PASSWORD:changeit}
+server.ssl.enabled-protocols=TLSv1.3,TLSv1.2
+app.cors.allowed-origins=https://localhost:[*],https://127.0.0.1:[*]
+```
+
+Chạy với `SPRING_PROFILES_ACTIVE=dev,https`. Khi bật SSL, server chỉ còn mở cổng 8443, cổng HTTP 8080 không còn. Spring Security tự thêm header HSTS cho request HTTPS.
+
+**Production:** dùng domain thật và để reverse proxy (Caddy/Nginx) cấp chứng chỉ Let's Encrypt. Backend chỉ lắng nghe `127.0.0.1:8080`, thêm `server.forward-headers-strategy=native`. Ví dụ Caddyfile:
+
+```
+api.ten-mien-cua-ban.vn {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### 7.3 Mã hóa kết nối MySQL
+
+`DB_URL` đổi `useSSL=false&allowPublicKeyRetrieval=true` thành `sslMode=REQUIRED`. MySQL 8 tự sinh chứng chỉ server. Trên production nên dùng `sslMode=VERIFY_CA` kèm truststore.
+
+### 7.4 Flutter dùng HTTPS
+
+`app_config.dart`:
+
+```dart
+class AppConfig {
+  static const _envUrl = String.fromEnvironment('API_BASE_URL');
+
+  static String get baseUrl {
+    final url = _envUrl.isNotEmpty
+        ? _envUrl
+        : (kIsWeb ? 'https://localhost:8443' : 'https://10.0.2.2:8443');
+    if (kReleaseMode && !url.startsWith('https://')) {
+      throw StateError('Bản release bắt buộc dùng HTTPS');
+    }
+    return url;
+  }
+}
+```
+
+Tin CA dev cho **mọi** `HttpClient` (Dio và cả `Image.network`) bằng `HttpOverrides`. Dùng import có điều kiện để bản Web vẫn biên dịch được:
+
+```dart
+// lib/core/network/tls/tls_setup.dart
+export 'tls_setup_stub.dart' if (dart.library.io) 'tls_setup_io.dart';
+
+// lib/core/network/tls/tls_setup_stub.dart
+Future<void> setupTls() async {}
+
+// lib/core/network/tls/tls_setup_io.dart
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+const _useDevCa = bool.fromEnvironment('USE_DEV_CA', defaultValue: kDebugMode);
+
+Future<void> setupTls() async {
+  if (!_useDevCa) return;                       // release dùng chứng chỉ thật → không cần
+  final pem = await rootBundle.load('assets/certs/dev_root_ca.pem');
+  final ctx = SecurityContext(withTrustedRoots: true)
+    ..setTrustedCertificatesBytes(pem.buffer.asUint8List());
+  HttpOverrides.global = _DevCaOverrides(ctx);
+}
+
+class _DevCaOverrides extends HttpOverrides {
+  final SecurityContext _ctx;
+  _DevCaOverrides(this._ctx);
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => super.createHttpClient(_ctx);
+}
+```
+
+`main.dart`:
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await setupTls();
+  runApp(const ProviderScope(child: MyApp()));
+}
+```
+
+`pubspec.yaml` → `flutter: assets: - assets/certs/dev_root_ca.pem`.
+
+Chạy trên máy thật: `flutter run --dart-define=API_BASE_URL=https://<IP-LAN>:8443`.
+
+> (Tùy chọn, nâng cao) **Certificate pinning** cho production: dùng `SecurityContext(withTrustedRoots: false)` và chỉ nạp chứng chỉ gốc của CA bạn dùng (ví dụ ISRG Root X1 của Let's Encrypt). App sẽ chỉ tin đúng CA đó.
+
+### 7.5 Chặn cleartext ở tầng Android
+
+`res/xml/network_security_config.xml`:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
+```
+
+Manifest: `android:networkSecurityConfig="@xml/network_security_config"` và `android:usesCleartextTraffic="false"`.
+
+> Cấu hình này áp dụng cho các thành phần native của Android. `HttpClient` của Dart không đọc file này, nên chốt chặn ở tầng Dart là kiểm tra `kReleaseMode` trong `AppConfig` phía trên.
+
+**Kiểm tra Phase 7:**
+- `curl -v --cacert "<CAROOT>/rootCA.pem" https://localhost:8443/api/events` → 401 JSON, handshake TLS 1.3.
+- `curl http://localhost:8080` → không kết nối được.
+- Chạy R1–R14 trên emulator.
+- (Tùy chọn) bắt gói bằng Wireshark chỉ thấy TLS.
+
+---
+
+## Phase 8 – Kiểm thử bảo mật & nghiệm thu 100%
+
+### 8.1 Bảng nghiệm thu
+
+| # | Cơ chế | Tiêu chí “đạt 100%” | Bằng chứng |
+|---|---|---|---|
+| 1 | BCrypt | Mọi mật khẩu được băm BCrypt cost 12; không còn mật khẩu mặc định; có policy mật khẩu | `SELECT password FROM users` → `$2a$12$...`; test đăng ký mật khẩu yếu → 400 |
+| 2 | JWT | Ký HS256 với secret ≥ 256 bit lấy từ biến môi trường; có hạn dùng và issuer; thu hồi được khi logout/khóa/đổi mật khẩu; chống brute-force | Test token bị sửa, token hết hạn, token sau logout → 401; sai 6 lần → 429 |
+| 3 | RBAC | 3 role; phân quyền 2 lớp (URL + `@PreAuthorize`); không tự nâng quyền được | Ma trận test role × endpoint (8.2) |
+| 4 | Spring Security | Stateless; từ chối mặc định (`denyAll`); CORS giới hạn; Swagger tắt ở prod; trả 401/403 chuẩn | Gọi endpoint lạ → 403; không token → 401 |
+| 5 | Chống IDOR | Mọi truy cập theo id đều kiểm tra chủ sở hữu hoặc phân công (`EventAccessService`); ảnh check-in riêng tư | Test chéo user/organizer → 403 |
+| 6 | QR định danh duy nhất | Mã 60-bit SecureRandom + `UNIQUE` + thử lại khi trùng | Test sinh 100k mã không trùng; ràng buộc DB |
+| 7 | Kiểm tra trạng thái vé | Kiểm tra hủy / sai sự kiện / quá sớm / đã kết thúc / đã dùng ở **một** chỗ (`TicketGate`) | Test từng mã lỗi |
+| 8 | Chống Replay | QR động ký HMAC theo cửa sổ 30s, hạn khoảng 3 phút, so sánh constant-time | QR chụp màn hình cũ → `QR_EXPIRED`; QR bị sửa → `QR_INVALID` |
+| 9 | Chống Double check-in | Trạng thái + `@Version` + `UNIQUE(ticket_id)` | Test 2 request song song → đúng 1 thành công |
+| 10 | Flutter Secure Storage | Token/role chỉ nằm trong secure storage, xóa khi logout/401 | Kiểm tra bằng `adb` (Phase 6) |
+| 11 | Android Keystore | Khóa mã hóa nằm trong Keystore (mặc định plugin 10.x, minSdk 23); chặn backup | Manifest + `adb backup` |
+| 12 | HTTPS/TLS | App ↔ API dùng TLS 1.2/1.3, release bắt buộc https; API ↔ MySQL dùng SSL | curl / Wireshark |
+| 13 | Kiểm tra đầu vào | Mọi DTO có ràng buộc; lỗi đầu vào → 400; upload kiểm tra magic bytes | Test fuzz cơ bản |
+| 14 | Chống SQL Injection | 100% truy vấn qua JPA/JPQL có tham số, không có native query nối chuỗi; user DB quyền tối thiểu | `grep -rn "createNativeQuery\|nativeQuery = true"` → rỗng; thử `' OR 1=1 --` → 401 |
+| 15 | Log đăng nhập | `LOGIN_SUCCESS/FAILED/LOCKED/RATE_LIMITED/LOGOUT` có IP, user-agent, thời gian | `audit.log` + bảng `audit_logs` |
+| 16 | Log đặt vé | `BOOKING_CREATED/FAILED/CANCELLED`; hủy vé không xóa dữ liệu | như trên |
+| 17 | Log check-in | `CHECKIN_SUCCESS` (manual hay không) / `CHECKIN_FAILED` / `TICKET_VERIFY_FAILED` / `ACCESS_DENIED` | như trên |
+
+### 8.2 Ma trận phân quyền (viết thành test MockMvc)
+
+| Endpoint | Ẩn danh | USER | ORGANIZER (được gán) | ORGANIZER (không gán) | ADMIN |
+|---|---|---|---|---|---|
+| `GET /api/events` | 401 | 200 | 200 | 200 | 200 |
+| `POST /api/events` | 401 | 403 | 403 | 403 | 201 |
+| `POST /api/events/{id}/book` | 401 | 201 | 403 | 403 | 403 |
+| `GET /api/tickets/{id}` (vé người khác) | 401 | 403 | 403 | 403 | 403 |
+| `GET /api/tickets/verify` | 401 | 403 | 200 | 403 | 403 |
+| `POST /api/check-ins/with-photo` | 401 | 403 | 200 | 403 | 403 |
+| `GET /api/events/{id}/attendees` | 401 | 403 | 200 | 403 | 200 |
+| `GET /api/files/checkins/{f}` | 401 | 403 | 200 | 403 | 200 |
+| `GET /api/admin/users` | 401 | 403 | 403 | 403 | 200 |
+| `GET /api/admin/audit-logs` | 401 | 403 | 403 | 403 | 200 |
+
+### 8.3 Test đồng thời cho Double check-in
+
+```java
+@Test
+void onlyOneConcurrentCheckInSucceeds() throws Exception {
+    // chuẩn bị: 1 vé VALID, token của organizer được gán sự kiện
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch start = new CountDownLatch(1);
+    Callable<Integer> call = () -> {
+        start.await();
+        return mvc.perform(post("/api/check-ins").header("Authorization", "Bearer " + orgToken)
+                .contentType(APPLICATION_JSON)
+                .content("{\"ticketCode\":\"" + code + "\",\"eventId\":" + eventId + "}"))
+                .andReturn().getResponse().getStatus();
+    };
+    Future<Integer> a = pool.submit(call), b = pool.submit(call);
+    start.countDown();
+    assertThat(List.of(a.get(), b.get())).containsExactlyInAnyOrder(200, 409);
+}
+```
+
+### 8.4 Quét tự động (tùy chọn)
+
+- OWASP ZAP baseline scan vào `https://localhost:8443` (môi trường dev).
+- `mvn org.owasp:dependency-check-maven:check` để kiểm tra lỗ hổng trong thư viện.
+- `flutter pub outdated` để cập nhật các gói Flutter.
+
+---
+
+## Phụ lục A – Cấu hình mới
+
+| Khóa | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | – | Kết nối DB (lấy từ `secrets.properties` hoặc biến môi trường) |
+| `JWT_SECRET` | – | Base64, ≥ 32 byte |
+| `app.jwt.expiration-ms` | `86400000` | Thời hạn token |
+| `app.admin.initial-password` | rỗng | Mật khẩu admin khi tạo lần đầu; rỗng thì sinh ngẫu nhiên |
+| `app.cors.allowed-origins` | `http://localhost:[*]` | Danh sách origin cho Flutter Web |
+| `app.upload.dir` | `./uploads` | Ảnh sự kiện (công khai) |
+| `app.upload.private-dir` | `./private-uploads/checkins` | Ảnh check-in (cần đăng nhập + quyền) |
+| `app.qr.step-seconds` | `30` | Chu kỳ đổi QR |
+| `app.qr.max-past-steps` | `6` | QR còn hiệu lực trong khoảng 3 phút |
+| `app.qr.max-future-steps` | `2` | Bù lệch đồng hồ điện thoại |
+| `app.checkin.allow-manual-code` | `true` | Cho nhập mã tay / QR tĩnh cũ |
+| `app.checkin.open-before-hours` | `4` | Mở soát vé trước giờ bắt đầu |
+| `app.checkin.close-after-hours` | `0` | Đóng soát vé sau giờ kết thúc |
+| `app.migration.harden-tickets` | `false` | Bật 1 lần để cấp `qrSecret` và đổi mã vé yếu |
+| `SSL_KEYSTORE_PASSWORD` | `changeit` | Mật khẩu file `.p12` |
+| `LOG_DIR` | `./logs` | Thư mục `app.log`, `audit.log` |
+
+Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
+
+---
+
+## Phụ lục B – Script migration dữ liệu
+
+Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước** (`mysqldump -u root -p event_ticket_db > backup.sql`).
+
+**1. Bảng phân công và gán dữ liệu cũ (Phase 4)**
+
+```sql
+CREATE TABLE IF NOT EXISTS event_staff (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  event_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  CONSTRAINT uq_event_staff UNIQUE (event_id, user_id),
+  CONSTRAINT fk_event_staff_event FOREIGN KEY (event_id) REFERENCES events(id),
+  CONSTRAINT fk_event_staff_user  FOREIGN KEY (user_id)  REFERENCES users(id)
+);
+
+-- Giữ hành vi cũ: mọi organizer hiện có được gán vào mọi sự kiện hiện có
+INSERT IGNORE INTO event_staff (event_id, user_id)
+SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
+```
+
+**2. Chuyển ảnh check-in cũ sang thư mục riêng tư (Phase 4)**
+
+```powershell
+cd backend
+New-Item -ItemType Directory -Force private-uploads\checkins | Out-Null
+mysql -u root -p -N -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM event_ticket_db.check_ins WHERE photo_url IS NOT NULL" > checkin_files.txt
+Get-Content checkin_files.txt | ForEach-Object {
+  if (Test-Path "uploads\$_") { Move-Item "uploads\$_" "private-uploads\checkins\$_" }
+}
+```
+
+```sql
+UPDATE check_ins
+SET photo_url = REPLACE(photo_url, '/uploads/', '/api/files/checkins/')
+WHERE photo_url LIKE '/uploads/%';
+```
+
+**3. Vé cũ (Phase 5):** chạy backend một lần với `--app.migration.harden-tickets=true` (mục 5.6).
+
+**4. Đổi mật khẩu admin mặc định (Phase 3):** đăng nhập `admin@gmail.com` rồi gọi `PUT /api/users/me/password`.
+
+---
+
+### Thứ tự triển khai khuyến nghị
+
+```
+Phase 0 → 1 → 2 → 3 → 4 (+ Phụ lục B.1, B.2) → 5 (+ B.3) → 6 → 7 → 8
+```
+
+Sau mỗi bước: `mvn test` → chạy R1–R14 trên emulator → commit với thông điệp `security(phase-N): ...`.

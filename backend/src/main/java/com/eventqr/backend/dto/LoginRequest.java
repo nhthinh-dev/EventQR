@@ -5,9 +5,9 @@ import lombok.Data;
 
 @Data
 public class LoginRequest {
-    @NotBlank(message = "Vui lÃ²ng nháº­p email")
+    @NotBlank(message = "Vui lòng nhập email")
     private String email;
 
-    @NotBlank(message = "Vui lÃ²ng nháº­p máº­t kháº©u")
+    @NotBlank(message = "Vui lòng nhập mật khẩu")
     private String password;
 }

@@ -28,7 +28,7 @@ public class GlobalExceptionHandler {
         String errorMessage = ex.getBindingResult().getFieldErrors().stream()
                 .map(FieldError::getDefaultMessage)
                 .findFirst()
-                .orElse("Dá»¯ liá»‡u khÃ´ng há»£p lá»‡");
+                .orElse("Dữ liệu không hợp lệ");
 
         Map<String, Object> body = new HashMap<>();
         body.put("success", false);
@@ -43,7 +43,7 @@ public class GlobalExceptionHandler {
         Map<String, Object> body = new HashMap<>();
         body.put("success", false);
         body.put("errorCode", "INTERNAL_ERROR");
-        body.put("message", "ÄÃ£ cÃ³ lá»—i xáº£y ra.");
+        body.put("message", "Đã có lỗi xảy ra.");
         body.put("timestamp", LocalDateTime.now().toString());
         ex.printStackTrace(); 
         return new ResponseEntity<>(body, HttpStatus.INTERNAL_SERVER_ERROR);

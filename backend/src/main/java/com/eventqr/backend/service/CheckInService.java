@@ -98,7 +98,7 @@ public class CheckInService {
         try {
             checkIn = checkInRepository.save(checkIn);
             ticketRepository.save(ticket);
-            ticketRepository.flush(); // Äáº©y SQL xuá»‘ng ngay láº­p tá»©c Ä‘á»ƒ kÃ­ch hoáº¡t @Version check
+            ticketRepository.flush(); // Đẩy SQL xuống ngay lập tức để kích hoạt @Version check
         } catch (ObjectOptimisticLockingFailureException | DataIntegrityViolationException e) {
             throw new AppException(ErrorCode.TICKET_ALREADY_CHECKED_IN);
         }

@@ -5,8 +5,8 @@ import lombok.Data;
 
 @Data
 public class CheckInRequest {
-    @NotBlank(message = "MÃ£ vÃ© khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
+    @NotBlank(message = "Mã vé không được để trống")
     private String ticketCode;
-    @NotNull(message = "ID sá»± kiá»‡n khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng")
+    @NotNull(message = "ID sự kiện không được để trống")
     private Long eventId;
 }

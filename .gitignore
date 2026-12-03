@@ -1,0 +1,15 @@
+# ===== Backend =====
+backend/target/
+backend/uploads/
+backend/private-uploads/
+backend/logs/
+backend/secrets.properties
+backend/certs/*.p12
+backend/certs/*.jks
+*.env
+
+# ===== Flutter / Android =====
+event_ticket_app/android/build/
+event_ticket_app/android/key.properties
+event_ticket_app/android/app/*.jks
+event_ticket_app/assets/certs/*-key.pem

@@ -16,6 +16,8 @@
     <description>Event Ticket &amp; QR Check-in System</description>
     <properties>
         <java.version>17</java.version>
+        <!-- Lombok mới để build được trên JDK 21/23 (bản mặc định 1.18.30 lỗi trên JDK 23) -->
+        <lombok.version>1.18.46</lombok.version>
     </properties>
     <dependencies>
         <!-- Spring Boot Web -->
@@ -83,6 +85,11 @@
         </dependency>
 
         <!-- Testing -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
