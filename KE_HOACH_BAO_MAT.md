@@ -905,6 +905,7 @@ public class EventAccessService {
 
 1. `FileStorageService.store(MultipartFile, Category)` với `enum Category { EVENT_IMAGE, CHECKIN_PHOTO }`:
    - `EVENT_IMAGE` → `./uploads/events/<uuid>.jpg` → URL `/uploads/events/<uuid>.jpg` (công khai như cũ).
+   - `WebConfig` chỉ phục vụ tĩnh **`/uploads/events/**`** từ `./uploads/events/` (không còn `/uploads/**`): file sót lại ở gốc `uploads/` – kể cả ảnh check-in cũ nếu migration dừng giữa chừng – **không bao giờ** được phục vụ công khai. Ảnh sự kiện cũ (đang ở gốc `uploads/`) được chuyển vào `uploads/events/` cùng lúc ở Phụ lục B.2.
    - `CHECKIN_PHOTO` → `./private-uploads/checkins/<uuid>.jpg` (**ngoài** thư mục được phục vụ tĩnh) → URL `/api/files/checkins/<uuid>.jpg`.
 2. Controller mới:
    ```java
@@ -913,13 +914,14 @@ public class EventAccessService {
                                                 @AuthenticationPrincipal CustomUserDetails me) {
        return fileAccessService.loadCheckinPhoto(filename, me.getUser());
        // service @Transactional(readOnly = true):
-       //  - filename phải khớp ^[0-9a-f-]{36}\.(jpg|png)$, nếu không thì FILE_NOT_FOUND (chống path traversal)
+       //  - filename phải khớp (?i)^[0-9a-f-]{36}\.(jpg|jpeg|png)$, nếu không thì FILE_NOT_FOUND (chống path traversal)
+       //    (không phân biệt hoa/thường + nhận .jpeg: bản cũ giữ nguyên đuôi file người dùng gửi, vd. .JPG/.jpeg)
        //  - checkInRepository.findByPhotoUrl("/api/files/checkins/" + filename) → không có thì FILE_NOT_FOUND
        //  - eventAccess.assertCanOperate(eventId của check-in đó, me)
-       //  - trả Resource kèm Content-Type image/jpeg|png và Cache-Control: private, max-age=300
+       //  - trả Resource kèm Content-Type theo đuôi (jpg/jpeg → image/jpeg, png → image/png), Cache-Control: private, max-age=300
    }
    ```
-3. Di chuyển ảnh cũ và cập nhật `photo_url` theo **Phụ lục B, mục 2**.
+3. Di chuyển ảnh cũ (cả ảnh check-in lẫn ảnh sự kiện) và cập nhật URL theo **Phụ lục B, mục 2** – chạy khi backend đang dừng, **trước** khi khởi động bản Phase 4 (bản này không còn phục vụ gốc `/uploads/`).
 4. Flutter: tạo widget `AuthNetworkImage` gắn header `Authorization`, dùng thay `Image.network` **chỉ ở 4 chỗ hiển thị `photoUrl`**: `admin_home_screen.dart` (2 chỗ) và `organizer_history_screen.dart` (2 chỗ). Ảnh sự kiện giữ nguyên.
    ```dart
    class AuthNetworkImage extends ConsumerWidget {
@@ -955,7 +957,7 @@ http.csrf(AbstractHttpConfigurer::disable)            // API stateless dùng Bea
     .authorizeHttpRequests(auth -> auth
         .requestMatchers("/error").permitAll()
         .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
-        .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()                       // chỉ còn ảnh sự kiện
+        .requestMatchers(HttpMethod.GET, "/uploads/events/**").permitAll()                // chỉ ảnh sự kiện; gốc /uploads/ không còn phục vụ
         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll() // prod đã tắt springdoc
         .requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()
         .requestMatchers("/api/admin/**").hasRole("ADMIN")
@@ -1675,41 +1677,50 @@ INSERT IGNORE INTO event_staff (event_id, user_id)
 SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
 ```
 
-**2. Chuyển ảnh check-in cũ sang thư mục riêng tư (Phase 4)**
+**2. Chuyển ảnh cũ ra khỏi gốc `uploads/` (Phase 4)**
 
-**Dừng backend** (không nhận check-in mới) trong lúc chạy. Dùng **đúng database trong `DB_URL`** (`$db`) cho cả bước đọc danh sách lẫn bước cập nhật. Thứ tự an toàn: **sao chép** (không di chuyển) → kiểm tra đủ và khớp nội dung (mọi lỗi đọc/chép đều dừng script) → cập nhật `photo_url` **chỉ cho đúng các dòng có file đã kiểm tra** → **chỉ khi UPDATE thành công** mới xóa bản gốc. Lỗi ở bất kỳ bước nào thì `uploads/` vẫn nguyên vẹn và DB vẫn trỏ đúng ảnh cũ; chạy lại được nhiều lần:
+Ảnh check-in → `private-uploads/checkins/` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `uploads/events/` (URL `/uploads/events/<file>`). **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, theo **lô 200 dòng** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → **chỉ khi mọi UPDATE thành công** mới xóa bản gốc. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`; file gốc còn sót ở gốc `uploads/` không còn được phục vụ công khai (mục 4.2) và có thể xóa tay sau khi kiểm tra.
 
 ```powershell
+# Một lần: lưu thông tin đăng nhập quản trị (mã hóa) để script không hỏi mật khẩu ở mỗi lệnh
+#   mysql_config_editor set --login-path=eventqr-admin --host=<host> --port=<port> --user=<admin_user> --password
 $ErrorActionPreference = 'Stop'                    # Copy-Item / Get-FileHash lỗi → dừng, không chạy UPDATE
 cd backend
 $db   = '<db>'                                     # tên database trong DB_URL
-$conn = @('--protocol=TCP', '-h', '<host>', '-P', '<port>', '-u', '<admin_user>', '-p')
-New-Item -ItemType Directory -Force private-uploads\checkins | Out-Null
+$conn = @('--login-path=eventqr-admin', '--protocol=TCP')
 
-$files = mysql @conn -N -D $db -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM check_ins WHERE photo_url LIKE '/uploads/%'"
-if ($LASTEXITCODE -ne 0) { throw "Không đọc được danh sách ảnh từ database $db" }
-
-$files = @($files | Where-Object { $_ })
-$bad = @(); $verified = @()
-foreach ($f in $files) {                                        # 1. SAO CHÉP + kiểm tra (bản gốc giữ nguyên)
-  if ($f -notmatch '^[A-Za-z0-9._-]+$') { $bad += "$f (tên file không hợp lệ)"; continue }   # cũng chặn ký tự lạ vào SQL
-  $src = "uploads\$f"; $dst = "private-uploads\checkins\$f"
-  if (-not (Test-Path $src)) { $bad += "$f (không có trong uploads)"; continue }
-  Copy-Item $src $dst -Force
-  $h1 = (Get-FileHash $src).Hash; $h2 = (Get-FileHash $dst).Hash
-  if (-not $h1 -or $h1 -ne $h2) { $bad += "$f (bản sao không khớp)"; continue }
-  $verified += $f
+function Move-LegacyUploads([string]$Table, [string]$Column, [string]$DestDir, [string]$NewPrefix) {
+  New-Item -ItemType Directory -Force $DestDir | Out-Null
+  # Chỉ các URL ở GỐC /uploads/ (không có thư mục con)
+  $files = mysql @conn -N -D $db -e "SELECT SUBSTRING_INDEX($Column,'/',-1) FROM $Table WHERE $Column LIKE '/uploads/%' AND $Column NOT LIKE '/uploads/%/%'"
+  if ($LASTEXITCODE -ne 0) { throw "Không đọc được $Table.$Column từ database $db" }
+  $files = @($files | Where-Object { $_ } | Sort-Object -Unique)
+  $bad = @(); $verified = @()
+  foreach ($f in $files) {                                      # 1. SAO CHÉP + kiểm tra (bản gốc giữ nguyên)
+    if ($f -notmatch '^[A-Za-z0-9._-]+$') { $bad += "$f (tên file không hợp lệ)"; continue }   # cũng chặn ký tự lạ vào SQL
+    $src = "uploads\$f"; $dst = Join-Path $DestDir $f
+    if (-not (Test-Path $src)) { $bad += "$f (không có trong uploads)"; continue }
+    Copy-Item $src $dst -Force
+    $h1 = (Get-FileHash $src).Hash; $h2 = (Get-FileHash $dst).Hash
+    if (-not $h1 -or $h1 -ne $h2) { $bad += "$f (bản sao không khớp)"; continue }
+    $verified += $f
+  }
+  if ($bad.Count -gt 0) { throw "${Table}: KHÔNG cập nhật, uploads giữ nguyên. Lỗi: $($bad -join '; ')" }
+  # 2. UPDATE theo lô 200 – CHỈ các dòng có file đã kiểm tra (danh sách tường minh, không dùng LIKE)
+  for ($i = 0; $i -lt $verified.Count; $i += 200) {
+    $batch = $verified[$i..([Math]::Min($i + 199, $verified.Count - 1))]
+    $in = ($batch | ForEach-Object { "'/uploads/$_'" }) -join ','
+    mysql @conn -D $db -e "UPDATE $Table SET $Column = CONCAT('$NewPrefix', SUBSTRING_INDEX($Column,'/',-1)) WHERE $Column IN ($in)"
+    if ($LASTEXITCODE -ne 0) { throw "${Table}: UPDATE lô bắt đầu từ $i thất bại – các lô trước đã xong, uploads giữ nguyên; chạy lại script để làm tiếp" }
+  }
+  return ,$verified
 }
-if ($bad.Count -gt 0) { throw "KHÔNG cập nhật photo_url, uploads giữ nguyên. Lỗi: $($bad -join '; ')" }
-if ($verified.Count -eq 0) { Write-Host "Không có ảnh cần chuyển"; return }
 
-# 2. Cập nhật DB – CHỈ các dòng có file đã sao chép + kiểm tra (danh sách tường minh, không dùng LIKE)
-$inList = ($verified | ForEach-Object { "'/uploads/$_'" }) -join ','
-mysql @conn -D $db -e "UPDATE check_ins SET photo_url = CONCAT('/api/files/checkins/', SUBSTRING_INDEX(photo_url,'/',-1)) WHERE photo_url IN ($inList)"
-if ($LASTEXITCODE -ne 0) { throw "UPDATE photo_url thất bại – uploads giữ nguyên, DB vẫn trỏ ảnh cũ; sửa lỗi rồi chạy lại" }
+$events   = Move-LegacyUploads 'events'    'image_url' 'uploads\events'           '/uploads/events/'
+$checkins = Move-LegacyUploads 'check_ins' 'photo_url' 'private-uploads\checkins' '/api/files/checkins/'
 
-# 3. Chỉ sau khi UPDATE thành công mới xóa bản gốc của đúng các file đã chuyển
-foreach ($f in $verified) { Remove-Item "uploads\$f" }
+# 3. Chỉ sau khi MỌI UPDATE thành công mới xóa bản gốc của đúng các file đã chuyển
+foreach ($f in @($events) + @($checkins)) { Remove-Item "uploads\$f" }
 ```
 
 **3. Vé cũ (Phase 5):** chạy backend một lần với `--app.migration.harden-tickets=true` (mục 5.6).
