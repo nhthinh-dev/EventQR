@@ -10,6 +10,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,26 +31,63 @@ class StartupConfigTest {
         assertThatNoException().isThrownBy(() -> new JwtUtil("x".repeat(32), 86_400_000L));
     }
 
+    /** Cấu hình kiểu prod: không có mật khẩu demo dự phòng. */
     private DataSeeder seeder(UserRepository repo, PasswordEncoder enc, String password,
+                              boolean reset, boolean requireBootstrap, boolean forbidDefault) {
+        return seeder(repo, enc, password, "", reset, requireBootstrap, forbidDefault);
+    }
+
+    private DataSeeder seeder(UserRepository repo, PasswordEncoder enc, String password, String devDefault,
                               boolean reset, boolean requireBootstrap, boolean forbidDefault) {
         DataSeeder seeder = new DataSeeder(repo, enc);
         ReflectionTestUtils.setField(seeder, "adminEmail", "admin@gmail.com");
         ReflectionTestUtils.setField(seeder, "initialPassword", password);
+        ReflectionTestUtils.setField(seeder, "defaultBootstrapPassword", devDefault);
         ReflectionTestUtils.setField(seeder, "resetPassword", reset);
         ReflectionTestUtils.setField(seeder, "requireBootstrap", requireBootstrap);
         ReflectionTestUtils.setField(seeder, "forbidDefaultPassword", forbidDefault);
         return seeder;
     }
 
-    private static User admin(String hash) {
-        return User.builder().id(1L).email("admin@gmail.com").role(Role.ADMIN).password(hash).build();
+    private static User admin(long id, String email, String hash, Boolean active) {
+        return User.builder().id(id).email(email).role(Role.ADMIN).password(hash).isActive(active).build();
     }
 
     @Test
-    void devWithoutPasswordSkipsAdminCreation() throws Exception {
+    void devWithoutPasswordSkipsAdminCreation() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail(any())).thenReturn(Optional.empty());
         seeder(repo, mock(PasswordEncoder.class), "", false, false, false).run();
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void devBootstrapsWithDefaultPasswordOnEmptyDatabase() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findByEmail(any())).thenReturn(Optional.empty());
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(false);
+        seeder(repo, ENCODER, "", "admin123", false, false, false).run();
+        verify(repo).save(argThat(u -> u.getRole() == Role.ADMIN && ENCODER.matches("admin123", u.getPassword())));
+    }
+
+    @Test
+    void devResetWithoutExplicitPasswordFailsInsteadOfUsingDemoDefault() {
+        UserRepository repo = mock(UserRepository.class);
+        User existing = admin(1L, "admin@gmail.com", ENCODER.encode("My-Own-Pass1"), true);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(existing));
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "", "admin123", true, false, false).run())
+                .isInstanceOf(IllegalStateException.class);
+        verify(repo, never()).save(any());
+        assertThat(ENCODER.matches("My-Own-Pass1", existing.getPassword())).isTrue();
+    }
+
+    @Test
+    void resetWithoutTargetAccountFailsStartup() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findByEmail(any())).thenReturn(Optional.empty());
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "N3w-Strong-Pass", true, true, true).run())
+                .isInstanceOf(IllegalStateException.class);
         verify(repo, never()).save(any());
     }
 
@@ -64,7 +102,15 @@ class StartupConfigTest {
     }
 
     @Test
-    void prodCreatesAdminWithConfiguredPassword() throws Exception {
+    void prodRejectsDemoPasswordAsInitialPassword() {
+        UserRepository repo = mock(UserRepository.class);
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "admin123", false, true, true).run())
+                .isInstanceOf(IllegalStateException.class);
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void prodCreatesAdminWithConfiguredPassword() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail(any())).thenReturn(Optional.empty());
         when(repo.existsByRole(Role.ADMIN)).thenReturn(false);
@@ -83,10 +129,11 @@ class StartupConfigTest {
     }
 
     @Test
-    void legacyDefaultAdminPasswordBlocksProdUntilRotated() throws Exception {
+    void legacyDefaultAdminPasswordBlocksProdUntilRotated() {
         UserRepository repo = mock(UserRepository.class);
-        User legacy = admin(ENCODER.encode("admin123"));
+        User legacy = admin(1L, "admin@gmail.com", ENCODER.encode("admin123"), true);
         when(repo.findByEmail(any())).thenReturn(Optional.of(legacy));
+        when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(legacy));
 
         assertThatThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run())
                 .isInstanceOf(IllegalStateException.class);
@@ -95,5 +142,27 @@ class StartupConfigTest {
         verify(repo).save(legacy);
         assertThat(ENCODER.matches("N3w-Strong-Pass", legacy.getPassword())).isTrue();
         assertThat(ENCODER.matches("admin123", legacy.getPassword())).isFalse();
+    }
+
+    @Test
+    void anotherActiveAdminOnDemoPasswordBlocksProd() {
+        UserRepository repo = mock(UserRepository.class);
+        User configured = admin(1L, "ops@example.com", ENCODER.encode("N3w-Strong-Pass"), true);
+        User other = admin(2L, "admin@gmail.com", ENCODER.encode("admin123"), null);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(configured));
+        when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(configured, other));
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("admin@gmail.com");
+    }
+
+    @Test
+    void disabledAdminOnDemoPasswordDoesNotBlockProd() {
+        UserRepository repo = mock(UserRepository.class);
+        User configured = admin(1L, "admin@gmail.com", ENCODER.encode("N3w-Strong-Pass"), true);
+        User disabled = admin(2L, "old@example.com", ENCODER.encode("admin123"), false);
+        when(repo.findByEmail(any())).thenReturn(Optional.of(configured));
+        when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(configured, disabled));
+        assertThatNoException().isThrownBy(() -> seeder(repo, ENCODER, "", false, true, true).run());
     }
 }

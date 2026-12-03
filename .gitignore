@@ -4,7 +4,13 @@ backend/uploads/
 backend/private-uploads/
 backend/logs/
 backend/secrets.properties
+backend/secrets-*.properties
 /secrets.properties
+/secrets-*.properties
+# chạy app từ thư mục gốc repo → thư mục dữ liệu nằm ở gốc
+/uploads/
+/private-uploads/
+/logs/
 backend/certs/*.p12
 backend/certs/*.jks
 *.env

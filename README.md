@@ -102,8 +102,13 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
      mysql -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
      mysql -h <host> -P <port> -u <user> -p <db> < backend/schema.sql
      ```
+   - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`): sao lưu rồi chạy script idempotent, không mất dữ liệu:*
+     ```bash
+     mysqldump -h <host> -P <port> -u <user> -p <db> > backup.sql
+     mysql -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
+     ```
    - *Profile `prod` không tự tạo admin với mật khẩu mặc định: **bắt buộc** đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên trên DB mới – thiếu thì app dừng lại (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
-   - *Nâng cấp DB cũ lên `prod` (admin còn dùng `admin123`): app sẽ từ chối khởi động cho tới khi xoay mật khẩu. Khởi động **một lần** với `ADMIN_INITIAL_PASSWORD=<mật khẩu mới>` và `ADMIN_RESET_PASSWORD=true`, sau đó gỡ `ADMIN_RESET_PASSWORD` khỏi cấu hình.*
+   - *Nâng cấp DB cũ lên `prod` (admin còn dùng `admin123`): app sẽ từ chối khởi động cho tới khi xoay mật khẩu. Khởi động **một lần** với `ADMIN_EMAIL=<email admin đó>`, `ADMIN_INITIAL_PASSWORD=<mật khẩu mới>` và `ADMIN_RESET_PASSWORD=true` (lặp lại cho từng admin đang hoạt động còn dùng mật khẩu demo; xoay mật khẩu luôn cần `ADMIN_INITIAL_PASSWORD` tường minh, kể cả ở `dev`), sau đó gỡ `ADMIN_RESET_PASSWORD` khỏi cấu hình.*
    - *Ảnh upload (`backend/uploads/`) không còn nằm trong git: khi cập nhật một máy đã có dữ liệu, hãy sao lưu thư mục này trước khi `git pull` rồi chép lại sau đó (xem `KE_HOACH_BAO_MAT.md`, mục 0.2).*
 3. **Chạy Server:**
    Mở Terminal tại thư mục `backend` và chạy lệnh:

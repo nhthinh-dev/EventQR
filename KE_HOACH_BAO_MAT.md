@@ -93,6 +93,12 @@ backend/uploads/
 backend/private-uploads/
 backend/logs/
 backend/secrets.properties
+backend/secrets-*.properties
+/secrets.properties
+/secrets-*.properties
+/uploads/
+/private-uploads/
+/logs/
 backend/certs/*.p12
 backend/certs/*.jks
 *.env
@@ -1647,6 +1653,16 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 ## Phụ lục B – Script migration dữ liệu
 
 Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước** (`mysqldump -u root -p event_ticket_db > backup.sql`).
+
+**0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
+
+Bản cũ thiếu `users.phone`, `users.dob`, `users.is_active`, `events.cancel_deadline_hours` → profile `prod` (`ddl-auto=validate`) sẽ từ chối khởi động. Chạy script idempotent `backend/db/upgrade-legacy-schema.sql` (thêm cột nếu thiếu qua `information_schema` + `PREPARE`, không cần `DELIMITER`):
+
+```bash
+mysql -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
+```
+
+Mỗi khi entity đổi cột ở các Phase sau: cập nhật **cả** `schema.sql` (DB mới) **và** thêm bước tương ứng vào script nâng cấp (DB cũ).
 
 **1. Bảng phân công và gán dữ liệu cũ (Phase 4)**
 
