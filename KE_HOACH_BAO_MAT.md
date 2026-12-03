@@ -164,6 +164,8 @@ spring.servlet.multipart.max-file-size=5MB
 spring.servlet.multipart.max-request-size=6MB
 ```
 
+> Các bí mật (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `ADMIN_INITIAL_PASSWORD`) được đưa tới đích **nguyên văn** qua `config/LiteralPropertyReader` (`JwtUtil`, `DataSeeder`, `LiteralDataSourceCredentials`) – Spring không thay `${...}` hay đánh giá `#{...}` bên trong. Vì vậy mỗi dòng bí mật ở trên phải là **đúng một bí danh** `${TEN}`/`${TEN:mac_dinh}`; khi thêm bí mật mới ở các Phase sau, đọc bằng `LiteralPropertyReader` thay vì `@Value`.
+
 > `spring.jpa.open-in-view=false`: chỉ bật nếu đã chạy R1–R14 không lỗi `LazyInitializationException`. Nếu có lỗi, để `true` và xử lý sau ở Phase 4 (khi gom logic vào service có `@Transactional`).
 
 **`application-dev.properties`**:
@@ -252,8 +254,9 @@ Kèm một test khẳng định URL kết nối bắt đầu bằng `jdbc:h2:mem
 
 ```properties
 spring.jpa.hibernate.ddl-auto=create-drop
-# khóa ngẫu nhiên mỗi lần chạy – JwtUtil từ chối mọi khóa đã công khai trong repo
-app.jwt.secret=${random.uuid}${random.uuid}
+# khóa ngẫu nhiên mỗi lần chạy – JwtUtil từ chối mọi khóa đã công khai trong repo.
+# Phải là MỘT bí danh trọn vẹn: khóa được đọc nguyên văn (LiteralPropertyReader), không ghép placeholder.
+app.jwt.secret=${random.uuid}
 app.admin.initial-password=Admin@12345
 ```
 
@@ -653,12 +656,28 @@ Hash cũ (cost 10) **vẫn đăng nhập được**, vì BCrypt đọc cost từ
 @Transactional
 public UserDetails updatePassword(UserDetails details, String newEncodedPassword) {
     User u = ((CustomUserDetails) details).getUser();
-    // users.password là updatable=false (Phase 0): save() KHÔNG ghi cột này → phải dùng UPDATE một cột
-    userRepository.updatePassword(u.getId(), newEncodedPassword);
+    // users.password là updatable=false (Phase 0): save() KHÔNG ghi cột này → UPDATE một cột, và CÓ ĐIỀU KIỆN
+    // theo đúng hash login vừa xác thực (details.getPassword()). Nếu mật khẩu vừa được đổi/xoay sau bước kiểm tra
+    // nhưng trước bước nâng cấp, UPDATE không khớp dòng nào → KHÔNG ghi đè mật khẩu mới bằng mật khẩu cũ,
+    // và hủy lần đăng nhập này (AuthService bắt AuthenticationException → 401 + audit LOGIN_FAILED).
+    if (userRepository.upgradePasswordHash(u.getId(), details.getPassword(), newEncodedPassword) == 0) {
+        throw new BadCredentialsException("Mật khẩu vừa thay đổi");
+    }
     // Trả về đúng trạng thái đã lưu để token phát hành sau đó mang dấu vân tay của hash mới
     return new CustomUserDetails(userRepository.findById(u.getId()).orElseThrow());
 }
 ```
+
+`UserRepository` (cạnh `updatePassword` của Phase 0):
+
+```java
+@Transactional
+@Modifying(clearAutomatically = true, flushAutomatically = true)
+@Query("UPDATE User u SET u.password = :newHash WHERE u.id = :id AND u.password = :oldHash")
+int upgradePasswordHash(@Param("id") Long id, @Param("oldHash") String oldHash, @Param("newHash") String newHash);
+```
+
+Test: đổi hash trong DB giữa lúc `loadUserByUsername` và `updatePassword` (mock/spy service) → đăng nhập trả 401 và DB vẫn giữ hash mới.
 
 ### 3.2 JWT: thu hồi được, kiểm tra trạng thái khóa ở mọi request
 
@@ -732,6 +751,13 @@ public ResponseEntity<Void> logout(@AuthenticationPrincipal CustomUserDetails me
     authService.logout(me.getUser());                // bumpTokenVersion + audit LOGOUT
     return ResponseEntity.noContent().build();
 }
+```
+
+**Ngay trong Phase 3** (không đợi Phase 4) sửa `SecurityConfig`: hiện `/api/auth/**` đang `permitAll`, nên request không token / token hết hạn tới handler với `me == null` → 500 thay vì 401. Spring Security xét matcher **theo thứ tự**, nên đặt dòng sau **trước** dòng `/api/auth/**`:
+
+```java
+.requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()   // trước /api/auth/** permitAll
+.requestMatchers("/api/auth/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
 ```
 
 > Tăng `tokenVersion` sẽ đăng xuất **mọi thiết bị** của user đó. Với ứng dụng soát vé, đây là hành vi an toàn và chấp nhận được.
@@ -836,6 +862,7 @@ public AuthResponse login(LoginRequest req) {
 - Đăng xuất xong dùng lại token cũ → 401.
 - Admin khóa user đang đăng nhập → request kế tiếp của user đó trả 401.
 - Sai mật khẩu 6 lần → 429.
+- `POST /api/auth/logout` không token hoặc token hết hạn → **401** (không phải 500).
 - 10 request sai mật khẩu **song song** cùng email+IP → đúng 5 lần kiểm tra BCrypt, 5 request còn lại 429 (test đồng thời bằng `ExecutorService` + `CountDownLatch`).
 - Trong DB, hash của user vừa đăng nhập bắt đầu bằng `$2a$12$`.
 

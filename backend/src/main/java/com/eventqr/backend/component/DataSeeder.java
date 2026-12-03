@@ -1,5 +1,6 @@
 package com.eventqr.backend.component;
 
+import com.eventqr.backend.config.LiteralPropertyReader;
 import com.eventqr.backend.entity.User;
 import com.eventqr.backend.entity.enums.Role;
 import com.eventqr.backend.repository.UserRepository;

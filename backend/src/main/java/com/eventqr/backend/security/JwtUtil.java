@@ -3,8 +3,11 @@ package com.eventqr.backend.security;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
+import com.eventqr.backend.config.LiteralPropertyReader;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
@@ -44,8 +47,17 @@ public class JwtUtil {
     private final JwtParser parser;
     private final long jwtExpirationMs;
 
-    public JwtUtil(@Value("${app.jwt.secret:}") String jwtSecret,
+    /**
+     * Spring dùng constructor này: JWT_SECRET được đọc NGUYÊN VĂN (không qua @Value – @Value sẽ đánh giá
+     * {@code #{...}} và thay {@code ${...}} trong khóa, làm khóa ký thực tế khác khóa người vận hành đặt).
+     */
+    @Autowired
+    public JwtUtil(ConfigurableEnvironment environment,
                    @Value("${app.jwt.expiration-ms}") long jwtExpirationMs) {
+        this(LiteralPropertyReader.read(environment, "app.jwt.secret"), jwtExpirationMs);
+    }
+
+    public JwtUtil(String jwtSecret, long jwtExpirationMs) {
         // Kiểm tra ngay khi khởi động: thiếu/yếu secret thì app dừng với thông báo rõ ràng,
         // thay vì khởi động được rồi trả 500 ở lần đăng nhập đầu tiên.
         if (jwtSecret == null || jwtSecret.isBlank()
