@@ -1,1 +1,3 @@
-org.springframework.boot.env.EnvironmentPostProcessor=com.eventqr.backend.config.ProfileSafetyGuard
+org.springframework.boot.env.EnvironmentPostProcessor=\
+  com.eventqr.backend.config.ProfileSafetyGuard,\
+  com.eventqr.backend.config.LiteralDataSourceCredentials

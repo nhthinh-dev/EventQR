@@ -1,42 +1,73 @@
 package com.eventqr.backend.config;
 
-import org.springframework.beans.factory.config.BeanPostProcessor;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
-import org.springframework.context.EnvironmentAware;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.env.EnvironmentPostProcessor;
+import org.springframework.core.Ordered;
 import org.springframework.core.env.ConfigurableEnvironment;
-import org.springframework.core.env.Environment;
-import org.springframework.stereotype.Component;
+import org.springframework.core.env.MapPropertySource;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Đưa DB_USERNAME / DB_PASSWORD tới JDBC NGUYÊN VĂN.
  *
  * <p>Spring Boot thay {@code ${...}} (đệ quy) khi bind {@code spring.datasource.*}: một mật khẩu MySQL hợp lệ
- * như {@code Ab${x}9} sẽ bị đổi trước khi tới driver và app không kết nối được. Sau khi bind xong, ghi đè hai
- * trường này bằng giá trị đọc qua {@link LiteralPropertyReader} (Hikari được dựng từ DataSourceProperties nên
- * nhận đúng giá trị này).</p>
+ * như {@code Ab${x}9} sẽ bị đổi trước khi tới driver, còn {@code ${DB_PASSWORD}} làm binder báo tham chiếu vòng
+ * và dừng khởi động. Bộ xử lý này chạy SAU khi các file cấu hình đã nạp (trước mọi bước bind), đọc giá trị gốc
+ * qua {@link LiteralPropertyReader} và đặt lại hai khóa ở mức ưu tiên cao nhất dưới dạng {@link Literal}:
+ * binder và {@code Environment.getProperty} chỉ xử lý placeholder trong giá trị kiểu {@code String}, còn đối
+ * tượng khác được chuyển sang chuỗi bằng {@code toString()} – tức là nguyên văn.</p>
  */
-@Component
-public class LiteralDataSourceCredentials implements BeanPostProcessor, EnvironmentAware {
+public class LiteralDataSourceCredentials implements EnvironmentPostProcessor, Ordered {
 
-    private ConfigurableEnvironment environment;
+    static final String SOURCE_NAME = "literalDataSourceCredentials";
+    private static final String[] KEYS = {"spring.datasource.username", "spring.datasource.password"};
 
-    @Override
-    public void setEnvironment(Environment environment) {
-        this.environment = environment instanceof ConfigurableEnvironment c ? c : null;
+    /**
+     * Không phải String → Spring không thay placeholder; là CharSequence → bộ chuyển đổi mặc định của Spring
+     * (FallbackObjectToStringConverter) đổi sang String bằng {@code toString()}, tức là nguyên văn.
+     */
+    record Literal(String value) implements CharSequence {
+        @Override
+        public int length() {
+            return value.length();
+        }
+
+        @Override
+        public char charAt(int index) {
+            return value.charAt(index);
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            return value.subSequence(start, end);
+        }
+
+        @Override
+        public String toString() {
+            return value;
+        }
     }
 
     @Override
-    public Object postProcessAfterInitialization(Object bean, String beanName) {
-        if (bean instanceof DataSourceProperties props && environment != null) {
-            String username = LiteralPropertyReader.find(environment, "spring.datasource.username");
-            String password = LiteralPropertyReader.find(environment, "spring.datasource.password");
-            if (username != null) {
-                props.setUsername(username);
-            }
-            if (password != null) {
-                props.setPassword(password);
+    public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        environment.getPropertySources().remove(SOURCE_NAME);   // chạy lại (vd. context con) → đọc từ nguồn gốc
+        Map<String, Object> literal = new LinkedHashMap<>();
+        for (String key : KEYS) {
+            String value = LiteralPropertyReader.find(environment, key);
+            if (value != null) {
+                literal.put(key, new Literal(value));
             }
         }
-        return bean;
+        if (!literal.isEmpty()) {
+            environment.getPropertySources().addFirst(new MapPropertySource(SOURCE_NAME, literal));
+        }
+    }
+
+    /** Sau ConfigDataEnvironmentPostProcessor (đã nạp application*.properties, secrets.properties). */
+    @Override
+    public int getOrder() {
+        return Ordered.LOWEST_PRECEDENCE - 1;
     }
 }

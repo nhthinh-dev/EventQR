@@ -8,6 +8,7 @@ import com.eventqr.backend.security.CustomUserDetails;
 import com.eventqr.backend.security.JwtUtil;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -89,24 +91,47 @@ class LiteralPropertyReaderTest {
                 .isEqualTo("#{T(java.lang.System).exit(1)}");
     }
 
-    @Test
-    void dataSourceCredentialsReachJdbcVerbatim() {
+    private static StandardEnvironment dataSourceEnv(String user, String password) {
         Map<String, Object> bundled = new HashMap<>();
         bundled.put("spring.datasource.username", "${DB_USERNAME}");
         bundled.put("spring.datasource.password", "${DB_PASSWORD}");
         Map<String, Object> op = new HashMap<>();
-        op.put("DB_USERNAME", "app${u}");
-        op.put("DB_PASSWORD", TRICKY);
-        LiteralDataSourceCredentials post = new LiteralDataSourceCredentials();
-        post.setEnvironment(env(bundled, op));
+        op.put("DB_USERNAME", user);
+        op.put("DB_PASSWORD", password);
+        return env(bundled, op);
+    }
 
-        DataSourceProperties props = new DataSourceProperties();
-        props.setUsername("da-bi-thay");                       // giá trị Spring đã bind (đã xử lý placeholder)
-        props.setPassword("da-bi-thay");
-        post.postProcessAfterInitialization(props, "dataSourceProperties");
+    private static DataSourceProperties bindDataSource(StandardEnvironment env) {
+        // Đúng cơ chế Spring Boot dùng để bind DataSourceProperties (ConfigurationPropertySources + placeholder)
+        return Binder.get(env).bind("spring.datasource", DataSourceProperties.class).get();
+    }
+
+    @Test
+    void dataSourceCredentialsAreBoundVerbatimEvenWhenSelfReferencing() {
+        // ${DB_PASSWORD} bên trong chính DB_PASSWORD: không xử lý thì binder báo tham chiếu vòng và dừng khởi động
+        String selfRef = "x${DB_PASSWORD}" + TRICKY;
+        assertThatThrownBy(() -> bindDataSource(dataSourceEnv("app", selfRef)));
+
+        StandardEnvironment env = dataSourceEnv("app${u}", selfRef);
+        new LiteralDataSourceCredentials().postProcessEnvironment(env, null);
+        DataSourceProperties props = bindDataSource(env);
 
         assertThat(props.getUsername()).isEqualTo("app${u}");
-        assertThat(props.getPassword()).isEqualTo(TRICKY);
+        assertThat(props.getPassword()).isEqualTo(selfRef);
+        assertThat(env.getProperty("spring.datasource.password")).isEqualTo(selfRef);
+    }
+
+    @Test
+    void dataSourcePostProcessorIsIdempotentAndSkipsMissingCredentials() {
+        StandardEnvironment env = dataSourceEnv("app", TRICKY);
+        LiteralDataSourceCredentials post = new LiteralDataSourceCredentials();
+        post.postProcessEnvironment(env, null);
+        post.postProcessEnvironment(env, null);                // chạy lại không bọc lồng giá trị
+        assertThat(bindDataSource(env).getPassword()).isEqualTo(TRICKY);
+
+        StandardEnvironment none = env(Map.of("spring.datasource.password", "${KHONG_TON_TAI_DB}"), Map.of());
+        post.postProcessEnvironment(none, null);
+        assertThat(none.getPropertySources().contains(LiteralDataSourceCredentials.SOURCE_NAME)).isFalse();
     }
 
     @Test
