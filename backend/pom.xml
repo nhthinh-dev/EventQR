@@ -18,6 +18,8 @@
         <java.version>17</java.version>
         <!-- Lombok mới để build được trên JDK 21/23 (bản mặc định 1.18.30 lỗi trên JDK 23) -->
         <lombok.version>1.18.46</lombok.version>
+        <!-- Byte Buddy (Mockito inline mock maker) hỗ trợ class file Java 23+; bản 1.14.12 của Boot 3.2.4 chỉ tới Java 22 -->
+        <byte-buddy.version>1.17.5</byte-buddy.version>
     </properties>
     <dependencies>
         <!-- Spring Boot Web -->
@@ -104,6 +106,20 @@
 
     <build>
         <plugins>
+            <plugin>
+                <!-- Từ JDK 23 javac không tự tìm annotation processor trên classpath → khai báo Lombok tường minh -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>${lombok.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

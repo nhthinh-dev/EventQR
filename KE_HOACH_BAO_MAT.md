@@ -206,6 +206,7 @@ ADMIN_INITIAL_PASSWORD=
 - Xóa `backend/src/main/java/Hash.java` (tiện ích băm `123456`, không nên nằm trong jar).
 - Sửa các chuỗi tiếng Việt bị mã hóa 2 lần (`JwtAccessDeniedHandler`, `JwtAuthenticationEntryPoint`, `GlobalExceptionHandler`, `AuthService`, các DTO…). `spring-boot-starter-parent` đã đặt sẵn `UTF-8`, nên lỗi nằm ở nội dung file chứ không ở cấu hình.
 - Ghim `<lombok.version>1.18.46</lombok.version>` trong `pom.xml`, vì Lombok 1.18.30 mặc định của Spring Boot 3.2.4 không biên dịch được trên JDK 23.
+- Khai báo Lombok trong `maven-compiler-plugin` → `annotationProcessorPaths` (từ JDK 23 javac không tự tìm annotation processor trên classpath) và ghim `<byte-buddy.version>1.17.5</byte-buddy.version>` (Byte Buddy 1.14.12 của Boot 3.2.4 chỉ hỗ trợ tới Java 22 → Mockito inline mock lỗi trên JDK 23). Kiểm tra: `mvn clean test` xanh trên cả JDK 21 và JDK 23.
 
 ### 0.6 Lưới an toàn test
 
