@@ -28,10 +28,10 @@
 
 1. **Không đổi URL, HTTP method, tên field** của request/response đang được Flutter dùng. Chỉ được **thêm** field mới (Flutter bỏ qua field lạ).
 2. **Giữ nguyên định dạng lỗi** `{success, errorCode, message, timestamp}` và giữ nguyên `errorCode` của các tình huống cũ. Tình huống mới thì dùng `errorCode` mới.
-3. **Backend làm trước, Flutter làm sau** trong cùng Phase. Backend mới phải chạy được với app Flutter cũ (ví dụ: QR tĩnh cũ vẫn check-in được qua đường “nhập tay”).
+3. **Backend làm trước, Flutter làm sau** trong cùng Phase. Backend mới phải chạy được với app Flutter cũ (ví dụ: QR tĩnh cũ vẫn check-in được qua đường “nhập tay”). **Hai ngoại lệ có ghi rõ thứ tự:** ảnh check-in riêng tư (Phase 4 – phát hành Flutter có `AuthNetworkImage` cho mọi thiết bị ADMIN/ORGANIZER **trước** khi đổi URL ảnh) và QR động (Phase 5 – backend chỉ cấp `qr_secret` sau khi bật `app.qr.issue-secrets`, tức là sau khi app QR động đã tới tay người dùng).
 4. **Thay đổi hành vi có công tắc cấu hình** (feature flag) khi có rủi ro: `app.checkin.allow-manual-code`, `app.migration.harden-tickets`…
 5. **Không xóa dữ liệu**: hủy vé chuyển sang *soft-cancel*, migration chỉ thêm cột/bảng.
-6. Mỗi Phase làm trên nhánh riêng, commit riêng → lỗi thì `git revert` đúng Phase đó.
+6. Mỗi Phase làm trên nhánh riêng, commit riêng → lỗi thì `git revert` đúng Phase đó, **kèm khôi phục dữ liệu** (dump DB + file) theo Phụ lục B nếu Phase đó có migration.
 
 ---
 
@@ -432,7 +432,8 @@ private static String detectExtension(MultipartFile file) {
 private static final long MAX_PIXELS = 40_000_000L;
 
 private static boolean decodesCleanly(MultipartFile file, String ext) {
-    try (ImageInputStream in = ImageIO.createImageInputStream(file.getInputStream())) {
+    // Đóng CẢ stream gốc: ImageInputStream không đóng InputStream bên dưới → giữ handle file tạm (Windows không xóa được)
+    try (InputStream raw = file.getInputStream(); ImageInputStream in = ImageIO.createImageInputStream(raw)) {
         Iterator<ImageReader> it = ImageIO.getImageReadersByFormatName(".png".equals(ext) ? "png" : "jpeg");
         if (in == null || !it.hasNext()) return false;
         ImageReader r = it.next();
@@ -569,6 +570,7 @@ public class AuditService {
                 .details(clean(details, 1000))
                 .ip(req != null ? req.getRemoteAddr() : null)
                 .userAgent(req != null ? clean(req.getHeader("User-Agent"), 255) : null)
+                .createdAt(LocalDateTime.now())   // thời điểm SỰ KIỆN, không phải lúc luồng ghi lưu (hàng đợi có thể trễ)
                 .build();
     }
 
@@ -1034,7 +1036,7 @@ public class EventAccessService {
 > Lưu ý hành vi mới: organizer **tạo sau** khi sự kiện đã có sẽ không tự động được gán. Admin cần gán qua form sửa sự kiện.
 
 **Tiện tối ưu luôn (không đổi response):**
-- `getEventAttendees` đang N+1 (mỗi người tham dự lại query toàn bộ check-in). Sửa thành 1 query lấy vé theo sự kiện (`@EntityGraph("booking.user")`) cộng 1 query lấy check-in, rồi ghép bằng `Map<ticketId, CheckIn>`.
+- `getEventAttendees` đang N+1 (mỗi người tham dự lại query toàn bộ check-in). Sửa thành 1 query lấy vé theo sự kiện (`@EntityGraph(attributePaths = "booking.user")` – chuỗi trần `@EntityGraph("booking.user")` là TÊN của một named graph chưa khai báo → lỗi lúc chạy) cộng 1 query lấy check-in, rồi ghép bằng `Map<ticketId, CheckIn>`.
 - `getMyEvents` đếm check-in bằng `countByTicketBookingEventId` thay vì `findBy...().size()`.
 - Ba đoạn map `CheckInHistoryResponse` lặp lại (AdminService ×2, OrganizerService) → gom vào `static CheckInHistoryResponse from(CheckIn ci)`.
 
@@ -1058,7 +1060,7 @@ public class EventAccessService {
        //  - trả Resource kèm Content-Type theo đuôi (jpg/jpeg → image/jpeg, png → image/png), Cache-Control: no-store (quyền có thể bị thu hồi bất kỳ lúc nào – không để thiết bị/proxy giữ bản sao)
    }
    ```
-3. Di chuyển ảnh cũ (cả ảnh check-in lẫn ảnh sự kiện) và cập nhật URL theo **Phụ lục B, mục 2** – chạy khi backend đang dừng, **trước** khi khởi động bản Phase 4 (bản này không còn phục vụ gốc `/uploads/`).
+3. Di chuyển ảnh cũ (cả ảnh check-in lẫn ảnh sự kiện) và cập nhật URL theo **Phụ lục B, mục 2** – chạy khi backend đang dừng, **trước** khi khởi động bản Phase 4 (bản này không còn phục vụ gốc `/uploads/`). **Điều kiện trước:** mọi thiết bị ADMIN/ORGANIZER đã cài bản Flutter có `AuthNetworkImage` (bước 4). Widget này tải được cả URL cũ `/uploads/<file>` (đang công khai, header thừa vô hại) lẫn URL mới, nên chạy tốt với backend cũ; app cũ dùng `Image.network` không gửi token → màn lịch sử ảnh sẽ 401 ngay khi URL đổi. Thứ tự triển khai Phase 4: **Flutter (bước 4) → backend + migration (bước 1–3)**.
 4. Flutter: tạo widget `AuthNetworkImage` gắn header `Authorization`, dùng thay `Image.network` **chỉ ở 4 chỗ hiển thị `photoUrl`**: `admin_home_screen.dart` (2 chỗ) và `organizer_history_screen.dart` (2 chỗ). Ảnh sự kiện giữ nguyên.
    ```dart
    /// Ảnh check-in là ảnh RIÊNG TƯ: mỗi lần hiển thị đều gọi lại API (server kiểm tra quyền lại – organizer bị gỡ
@@ -1095,14 +1097,18 @@ public class EventAccessService {
      Widget build(BuildContext context) => FutureBuilder<Uint8List>(
            future: _bytes,
            builder: (context, snap) {
-             if (snap.hasError) return const Icon(Icons.broken_image);
-             if (!snap.hasData) {
+             // Khi path đổi, FutureBuilder vẫn giữ data của future CŨ trong lúc chờ → chỉ vẽ khi future HIỆN TẠI xong,
+             // để không bao giờ hiện ảnh của dòng khác (hay ảnh chưa được kiểm tra quyền lại).
+             if (snap.connectionState != ConnectionState.done) {
                return SizedBox(width: widget.width, height: widget.height,
                    child: const Center(child: CircularProgressIndicator(strokeWidth: 2)));
              }
-             // MemoryImage so khóa cache theo ĐỐI TƯỢNG bytes → mỗi lần tải là một mục mới, không dùng lại ảnh cũ
-             return Image.memory(snap.data!, width: widget.width, height: widget.height, fit: widget.fit,
-                 gaplessPlayback: true, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
+             if (snap.hasError || !snap.hasData) return const Icon(Icons.broken_image);
+             // MemoryImage so khóa cache theo ĐỐI TƯỢNG bytes → mỗi lần tải là một mục mới, không dùng lại ảnh cũ.
+             // gaplessPlayback=false + key theo path: không giữ khung hình cũ trong lúc giải mã ảnh mới.
+             return Image.memory(snap.data!, key: ValueKey(widget.path), width: widget.width, height: widget.height,
+                 fit: widget.fit, gaplessPlayback: false,
+                 errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
            },
          );
    }
@@ -1347,7 +1353,7 @@ class _DynamicTicketQrState extends State<DynamicTicketQr> {
     final data = t.qrSecret == null ? t.ticketCode : buildQrPayload(t.ticketCode, t.qrSecret!, now);
     return Column(children: [
       QrImageView(data: data, size: 220),
-      if (t.qrSecret != null) Text('Mã tự làm mới sau ${30 - now % 30}s'),
+      if (t.qrSecret != null) Text('Mã tự làm mới sau ${kQrStepSeconds - now % kQrStepSeconds}s'),
     ]);
   }
 }
@@ -1432,13 +1438,14 @@ if (booking.getStatus() == BookingStatus.CANCELLED) return;
 if (ticket.getStatus() == TicketStatus.CHECKED_IN) throw new AppException(ErrorCode.TICKET_CANNOT_CANCEL); // trước đây gây lỗi FK → 500
 // (giữ nguyên kiểm tra hạn hủy)
 booking.setStatus(BookingStatus.CANCELLED);
-ticket.setQrSecret(codeGen.newQrSecret());         // vô hiệu hóa QR đang hiển thị
+if (ticket.getQrSecret() != null) ticket.setQrSecret(codeGen.newQrSecret());   // vô hiệu hóa QR động đang hiển thị
 audit.success(AuditAction.BOOKING_CANCELLED, me, "TICKET", ticket.getId(), null);
 ```
 
 `BookingService.book`: đặt lại sau khi hủy thì **tái kích hoạt** booking cũ, vì DB có `UNIQUE(user_id, event_id)`:
 
 ```java
+// BookingService: @Value("${app.qr.issue-secrets:false}") private boolean issueSecrets;
 Optional<Booking> existing = bookingRepository.findByUserIdAndEventId(userId, eventId);
 if (existing.isPresent() && existing.get().getStatus() == BookingStatus.CONFIRMED)
     throw new AppException(ErrorCode.ALREADY_REGISTERED);
@@ -1449,7 +1456,9 @@ bookingRepository.save(booking);
 Ticket ticket = ticketRepository.findByBookingId(booking.getId())
         .orElseGet(() -> Ticket.builder().booking(booking).version(0L).build());
 ticket.setTicketCode(uniqueCode());                // cấp mã mới, mã cũ vô hiệu
-ticket.setQrSecret(codeGen.newQrSecret());
+// Chỉ cấp secret khi app.qr.issue-secrets=true (sau khi app QR động đã phát hành): app cũ chỉ hiển thị ticketCode,
+// mà vé có secret thì từ chối mã tĩnh → khách dùng app cũ sẽ không check-in được.
+ticket.setQrSecret(issueSecrets ? codeGen.newQrSecret() : null);
 ticket.setStatus(TicketStatus.VALID);
 ticketRepository.save(ticket);
 ```
@@ -1473,10 +1482,14 @@ Các chỗ phải sửa theo để **không đổi giao diện**:
 public class TicketHardeningMigration implements CommandLineRunner {
     private final TicketRepository ticketRepository;
     private final TicketCodeGenerator gen;
+    @Value("${app.qr.issue-secrets:false}") private boolean issueSecrets;
 
     @Override
     @Transactional
     public void run(String... args) {
+        if (!issueSecrets) {   // cấp secret cho vé cũ = bắt buộc QR động → chỉ khi app mới đã tới tay người dùng
+            throw new IllegalStateException("Bật app.qr.issue-secrets=true (sau khi phát hành app QR động) trước khi chạy migration.");
+        }
         int n = 0;
         for (Ticket t : ticketRepository.findAll()) {
             boolean changed = false;
@@ -1494,7 +1507,9 @@ public class TicketHardeningMigration implements CommandLineRunner {
 }
 ```
 
-Chạy một lần với `--app.migration.harden-tickets=true`, sau đó tắt. App luôn lấy vé từ server, nên người dùng sẽ tự thấy QR mới. Ảnh chụp QR cũ sẽ mất hiệu lực, đây là hành vi mong muốn.
+**Thứ tự triển khai Phase 5** (để app cũ không bị chặn): (1) backend Phase 5 với `app.qr.issue-secrets=false` – vé mới vẫn là mã tĩnh, app cũ check-in như trước; (2) phát hành Flutter mới (hiển thị QR động khi vé có `qrSecret`, mã tĩnh khi không); (3) khi người dùng đã cập nhật app, đặt `app.qr.issue-secrets=true` (vé mới có QR động) rồi chạy migration dưới đây cho vé cũ. Người còn dùng app cũ sau bước 3 phải cập nhật app mới check-in được – đó là mục đích của việc siết.
+
+Chạy một lần với `--app.migration.harden-tickets=true` (cùng `app.qr.issue-secrets=true`), sau đó tắt. App luôn lấy vé từ server, nên người dùng sẽ tự thấy QR mới. Ảnh chụp QR cũ sẽ mất hiệu lực, đây là hành vi mong muốn.
 
 ### 5.7 Siết chặt sau khi mọi người đã cập nhật app
 
@@ -1600,7 +1615,7 @@ Test: server giả trả `302 Location: http://<cùng host>:<cổng khác>/` →
 ### 6.5 Bản release
 
 - Tạo keystore ký release riêng (`key.properties` + `.jks` đã được ignore ở Phase 0), thay `signingConfig = signingConfigs.getByName("debug")`.
-- Build có làm rối mã: `flutter build apk --release --obfuscate --split-debug-info=build/symbols`.
+- Build có làm rối mã, **bắt buộc** truyền địa chỉ API thật: `flutter build apk --release --dart-define=API_BASE_URL=https://api.ten-mien-cua-ban.vn --obfuscate --split-debug-info=build/symbols` (thiếu `API_BASE_URL` → app release dừng ngay khi mở, xem 7.4).
 - (Tùy chọn) đổi `applicationId` khỏi `com.example...`.
 
 **Kiểm tra Phase 6:**
@@ -1623,7 +1638,7 @@ mkcert -CAROOT                           # thư mục chứa rootCA.pem
 ```
 
 - File `.p12` có mật khẩu mặc định là `changeit`.
-- Copy **`rootCA.pem`** (chứng chỉ công khai) sang `event_ticket_app/assets/certs/dev_root_ca.pem`.
+- Copy **`rootCA.pem`** (chứng chỉ công khai) sang `event_ticket_app/assets/certs/dev_root_ca.pem`, và tạo bản **DER** cho iOS (trên iOS `setTrustedCertificatesBytes` chỉ nhận đúng một chứng chỉ DER): `openssl x509 -in rootCA.pem -outform der -out event_ticket_app/assets/certs/dev_root_ca.der`.
 - **Tuyệt đối không copy `rootCA-key.pem`.**
 
 ### 7.2 Spring Boot chạy HTTPS
@@ -1663,6 +1678,11 @@ class AppConfig {
   static const _envUrl = String.fromEnvironment('API_BASE_URL');
 
   static String get baseUrl {
+    // Bản release KHÔNG được rơi về địa chỉ dev (10.0.2.2 / localhost cũng bắt đầu bằng https:// nên kiểm tra
+    // HTTPS không bắt được) → bắt buộc --dart-define=API_BASE_URL.
+    if (kReleaseMode && _envUrl.isEmpty) {
+      throw StateError('Bản release phải build với --dart-define=API_BASE_URL=https://<domain>');
+    }
     final url = _envUrl.isNotEmpty
         ? _envUrl
         : (kIsWeb ? 'https://localhost:8443' : 'https://10.0.2.2:8443');
@@ -1692,9 +1712,11 @@ const _useDevCa = bool.fromEnvironment('USE_DEV_CA', defaultValue: kDebugMode);
 
 Future<void> setupTls() async {
   if (!_useDevCa) return;                       // release dùng chứng chỉ thật → không cần
-  final pem = await rootBundle.load('assets/certs/dev_root_ca.pem');
+  // iOS chỉ nhận MỘT chứng chỉ DER; Android/desktop nhận PEM
+  final cert = await rootBundle.load(
+      Platform.isIOS ? 'assets/certs/dev_root_ca.der' : 'assets/certs/dev_root_ca.pem');
   final ctx = SecurityContext(withTrustedRoots: true)
-    ..setTrustedCertificatesBytes(pem.buffer.asUint8List());
+    ..setTrustedCertificatesBytes(cert.buffer.asUint8List());
   HttpOverrides.global = _DevCaOverrides(ctx);
 }
 
@@ -1711,12 +1733,13 @@ class _DevCaOverrides extends HttpOverrides {
 ```dart
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppConfig.baseUrl;                 // kiểm tra cấu hình ngay khi mở app (release thiếu API_BASE_URL → dừng rõ ràng)
   await setupTls();
   runApp(const ProviderScope(child: MyApp()));
 }
 ```
 
-`pubspec.yaml` → `flutter: assets: - assets/certs/dev_root_ca.pem`.
+`pubspec.yaml` → `flutter: assets:` gồm `- assets/certs/dev_root_ca.pem` và `- assets/certs/dev_root_ca.der`.
 
 Chạy trên máy thật: `flutter run --dart-define=API_BASE_URL=https://<IP-LAN>:8443`.
 
@@ -1827,6 +1850,7 @@ void onlyOneConcurrentCheckInSucceeds() throws Exception {
 | `app.qr.max-past-steps` | `6` | QR còn hiệu lực trong khoảng 3 phút |
 | `app.qr.max-future-steps` | `2` | Bù lệch đồng hồ điện thoại |
 | `app.checkin.allow-manual-code` | `true` | Cho nhập mã tay / QR tĩnh cũ – **chỉ** với vé chưa có `qr_secret` |
+| `app.qr.issue-secrets` | `false` | Cấp `qr_secret` (QR động) cho vé mới; chỉ bật sau khi app QR động đã phát hành (mục 5.6) |
 | `app.checkin.open-before-hours` | `4` | Mở soát vé trước giờ bắt đầu |
 | `app.checkin.close-after-hours` | `0` | Đóng soát vé sau giờ kết thúc |
 | `app.migration.harden-tickets` | `false` | Bật 1 lần để cấp `qrSecret` và đổi mã vé yếu |
@@ -1884,7 +1908,9 @@ COMMIT;
 
 **2. Chuyển ảnh cũ ra khỏi gốc `uploads/` (Phase 4)**
 
-Ảnh check-in → thư mục `app.upload.private-dir` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `<app.upload.dir>/events/` (URL `/uploads/events/<file>`). Hai đường dẫn này được tính **từ thư mục làm việc của tiến trình backend** (`./uploads` khi chạy từ `backend/` là `<repo>\backend\uploads`, chạy từ gốc repo là `<repo>\uploads`) hoặc là giá trị tùy chỉnh trong cấu hình – script nhận chúng **tường minh, dạng tuyệt đối** (`$UploadDir`, `$PrivateDir`) và dừng nếu thư mục nguồn không tồn tại; mỗi file trong DB phải có trong `$UploadDir` thì mới được cập nhật URL. **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → chuẩn hóa đuôi file theo **nội dung** (`.jpg`/`.png` từ magic bytes – bản cũ giữ nguyên đuôi người dùng gửi, kể cả `.JPG`, `.jpeg` hay không đuôi, mà handler mới chỉ nhận đuôi chuẩn) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, qua **file SQL chạy bằng `source` trong một giao dịch** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → **chỉ khi mọi UPDATE thành công** mới xóa bản gốc. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`; file gốc còn sót ở gốc `uploads/` không còn được phục vụ công khai (mục 4.2) và có thể xóa tay sau khi kiểm tra.
+Ảnh check-in → thư mục `app.upload.private-dir` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `<app.upload.dir>/events/` (URL `/uploads/events/<file>`). Hai đường dẫn này được tính **từ thư mục làm việc của tiến trình backend** (`./uploads` khi chạy từ `backend/` là `<repo>\backend\uploads`, chạy từ gốc repo là `<repo>\uploads`) hoặc là giá trị tùy chỉnh trong cấu hình – script nhận chúng **tường minh, dạng tuyệt đối** (`$UploadDir`, `$PrivateDir`) và dừng nếu thư mục nguồn không tồn tại; mỗi file trong DB phải có trong `$UploadDir` thì mới được cập nhật URL. **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → chuẩn hóa đuôi file theo **nội dung** (`.jpg`/`.png` từ magic bytes – bản cũ giữ nguyên đuôi người dùng gửi, kể cả `.JPG`, `.jpeg` hay không đuôi, mà handler mới chỉ nhận đuôi chuẩn) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, qua **file SQL chạy bằng `source` trong một giao dịch** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → bản gốc **được giữ nguyên** (đúng tên, đuôi, vị trí cũ) cho tới hết thời gian có thể rollback; gốc `uploads/` không còn được phục vụ từ Phase 4 (mục 4.2) nên giữ lại không lộ ảnh. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`.
+
+**Rollback Phase 4:** dừng backend → khôi phục dump DB đã sao lưu **trước** khi chạy script → triển khai lại bản trước Phase 4. URL cũ trong DB trỏ đúng các file gốc còn nguyên chỗ cũ; bản sao trong `uploads/events/` và thư mục private có thể để đó. Chỉ xóa bản gốc (theo danh sách script ghi ra) sau khi hết thời gian rollback và đã kiểm tra R10, R12.
 
 ```powershell
 # Một lần: lưu thông tin đăng nhập quản trị (mã hóa) để script không hỏi mật khẩu ở mỗi lệnh
@@ -1943,8 +1969,15 @@ function Move-LegacyUploads([string]$Table, [string]$Column, [string]$DestDir, [
 $events   = Move-LegacyUploads 'events'    'image_url' (Join-Path $UploadDir 'events') '/uploads/events/'
 $checkins = Move-LegacyUploads 'check_ins' 'photo_url' $PrivateDir                  '/api/files/checkins/'
 
-# 3. Chỉ sau khi MỌI UPDATE thành công mới xóa bản gốc của đúng các file đã chuyển
-foreach ($f in @($events) + @($checkins)) { Remove-Item -LiteralPath (Join-Path $UploadDir $f) }
+# 3. KHÔNG xóa bản gốc (cần cho rollback: dump DB cũ trỏ đúng các file này). Ghi danh sách để dọn về sau.
+$moved = [string[]](@($events) + @($checkins))
+if ($moved.Count -gt 0) {
+  $list = Join-Path (Split-Path $UploadDir -Parent) ("legacy-uploads-migrated-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + ".txt")
+  [System.IO.File]::WriteAllLines($list, $moved)
+  "Đã chuyển $($moved.Count) file; bản gốc giữ nguyên. Danh sách: $list"
+}
+# Hết thời gian rollback (đã kiểm tra R10, R12), dọn bản gốc:
+#   Get-Content $list | ForEach-Object { Remove-Item -LiteralPath (Join-Path $UploadDir $_) }
 ```
 
 **3. Vé cũ (Phase 5):** chạy backend một lần với `--app.migration.harden-tickets=true` (mục 5.6).
