@@ -11,9 +11,9 @@
 --  * Không cần DELIMITER / stored procedure → chạy được bằng mysql CLI,
 --    MySQL Workbench hoặc DBeaver.
 --  * SAO LƯU TRƯỚC, ra NGOÀI thư mục repo (dump chứa dữ liệu cá nhân + hash mật khẩu):
---      mysqldump -h <host> -u <user> -p <db> > ~/eventqr-backup.sql
+--      mysqldump --protocol=TCP -h <host> -P <port> -u <user> -p <db> > ~/eventqr-backup.sql
 --  * Chạy vào đúng database mà DB_URL trỏ tới:
---      mysql -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
+--      mysql --protocol=TCP -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
 -- =====================================================================
 
 -- users.phone

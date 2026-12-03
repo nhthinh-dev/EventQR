@@ -193,9 +193,10 @@ ADMIN_INITIAL_PASSWORD=
    ```
 2. Tạo user MySQL riêng, **không dùng root**, chỉ có quyền trên DB của app:
    ```sql
-   CREATE USER 'eventqr_app'@'localhost' IDENTIFIED BY '<mat_khau_manh>';
+   -- <backend_host>: 'localhost' nếu backend chạy cùng máy MySQL, khác máy thì IP/hostname của máy backend
+   CREATE USER 'eventqr_app'@'<backend_host>' IDENTIFIED BY '<mat_khau_manh>';
    GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES
-     ON event_ticket_db.* TO 'eventqr_app'@'localhost';
+     ON event_ticket_db.* TO 'eventqr_app'@'<backend_host>';
    FLUSH PRIVILEGES;
    ALTER USER 'root'@'localhost' IDENTIFIED BY '<mat_khau_root_moi>';
    ```
@@ -1656,14 +1657,14 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 
 ## Phụ lục B – Script migration dữ liệu
 
-Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump -u <user> -p event_ticket_db > ~/eventqr-backup.sql`.
+Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <user> -p event_ticket_db > ~/eventqr-backup.sql` (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 
 Bản cũ thiếu `users.phone`, `users.dob`, `users.is_active`, `events.cancel_deadline_hours` → profile `prod` (`ddl-auto=validate`) sẽ từ chối khởi động; đồng thời cột thời gian là `DATETIME` (giây) thay vì `DATETIME(6)`. Chạy script idempotent `backend/db/upgrade-legacy-schema.sql` (thêm cột nếu thiếu qua `information_schema` + `PREPARE`, không cần `DELIMITER`):
 
 ```bash
-mysql -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
+mysql --protocol=TCP -h <host> -P <port> -u <user> -p <db> < backend/db/upgrade-legacy-schema.sql
 ```
 
 Mỗi khi entity đổi cột ở các Phase sau: cập nhật **cả** `schema.sql` (DB mới) **và** thêm bước tương ứng vào script nâng cấp (DB cũ).
@@ -1690,7 +1691,7 @@ SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
 ```powershell
 cd backend
 New-Item -ItemType Directory -Force private-uploads\checkins | Out-Null
-mysql -u root -p -N -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM event_ticket_db.check_ins WHERE photo_url IS NOT NULL" > checkin_files.txt
+mysql --protocol=TCP -h <host> -P <port> -u <user> -p -N -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM event_ticket_db.check_ins WHERE photo_url IS NOT NULL" > checkin_files.txt
 Get-Content checkin_files.txt | ForEach-Object {
   if (Test-Path "uploads\$_") { Move-Item "uploads\$_" "private-uploads\checkins\$_" }
 }
