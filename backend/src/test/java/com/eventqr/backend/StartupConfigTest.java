@@ -236,6 +236,23 @@ class StartupConfigTest {
     }
 
     @Test
+    void resetWorksForExistingAdminWithUnusualButValidLoginName() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(true);
+        User ops = admin(5L, "ops@localhost", ENCODER.encode("admin123"), true);
+        when(repo.findByEmail("ops@localhost")).thenReturn(Optional.of(ops));
+        when(repo.findByRole(Role.ADMIN)).thenReturn(List.of(ops));
+        when(repo.updatePassword(eq(5L), any())).thenAnswer(inv -> {
+            ops.setPassword(inv.getArgument(1));
+            return 1;
+        });
+        DataSeeder seeder = seeder(repo, ENCODER, "N3w-Strong-Pass", true, true, true);
+        ReflectionTestUtils.setField(seeder, "adminEmail", "ops@localhost");
+        assertThatNoException().isThrownBy(seeder::run);
+        verify(repo).updatePassword(eq(5L), argThat(h -> ENCODER.matches("N3w-Strong-Pass", h)));
+    }
+
+    @Test
     void bootstrapPasswordOverBcryptLimitIsRejected() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail(any())).thenReturn(Optional.empty());

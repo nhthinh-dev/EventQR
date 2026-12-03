@@ -91,7 +91,8 @@ public class DataSeeder implements SmartInitializingSingleton {
     }
 
     private void resetAdminPassword(Optional<User> target) {
-        assertUsableAdminEmail();
+        // Không kiểm tra định dạng email ở đây: xoay mật khẩu áp dụng cho tài khoản ĐÃ có (tra theo email + kiểm tra
+        // role bên dưới) – kể cả địa chỉ hợp lệ nhưng khác mẫu thường gặp như ops@localhost.
         if (!StringUtils.hasText(initialPassword)) {
             throw new IllegalStateException("ADMIN_RESET_PASSWORD=true nhưng chưa đặt ADMIN_INITIAL_PASSWORD tường minh.");
         }

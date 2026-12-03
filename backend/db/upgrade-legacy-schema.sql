@@ -14,7 +14,9 @@
 --  * SAO LƯU TRƯỚC, ra NGOÀI thư mục repo (dump chứa dữ liệu cá nhân + hash mật khẩu), và chỉ nâng cấp
 --    khi sao lưu thành công (xem README – có bản bash và PowerShell):
 --      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces
---                --result-file="$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S).sql" <db> && test -s <file đó> && <lệnh dưới>
+--                --result-file="$BK" <db> && test -s "$BK" && <lệnh dưới>
+--    với BK="$(mktemp "$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")" (file mới mỗi lần, quyền 600).
+--  * Chạy được cả khi bật Safe Updates (MySQL Workbench): script không có UPDATE/DELETE.
 --  * Mọi lệnh chạy từ thư mục gốc repo.
 --  * Chạy vào đúng database mà DB_URL trỏ tới:
 --      mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
@@ -43,7 +45,9 @@ SET @ddl = (SELECT IF(COUNT(*) = 0,
   FROM information_schema.columns
   WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'is_active');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-UPDATE users SET is_active = b'1' WHERE is_active IS NULL;
+-- Không cần UPDATE bù: ADD COLUMN ... DEFAULT b'1' tự điền 1 cho các dòng sẵn có, còn NULL (nếu cột do
+-- Hibernate tạo trước đó) vẫn được app coi là "đang hoạt động". Bỏ UPDATE để script chạy được cả khi
+-- MySQL Workbench bật Safe Updates (UPDATE không lọc theo khóa sẽ bị từ chối giữa chừng).
 
 -- events.cancel_deadline_hours (sự kiện cũ nhận hạn hủy mặc định 72 giờ)
 SET @ddl = (SELECT IF(COUNT(*) = 0,

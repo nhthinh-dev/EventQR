@@ -196,7 +196,7 @@ ADMIN_INITIAL_PASSWORD=
    -- <backend_host>: 'localhost' nếu backend chạy cùng máy MySQL, khác máy thì IP/hostname của máy backend
    CREATE USER 'eventqr_app'@'<backend_host>' IDENTIFIED BY '<mat_khau_manh>';
    GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES
-     ON <db>.* TO 'eventqr_app'@'<backend_host>';   -- <db>: tên database trong DB_URL
+     ON `event\_ticket\_db`.* TO 'eventqr_app'@'<backend_host>';   -- tên DB trong DB_URL; escape `_`/`%` (ký tự đại diện trong GRANT)
    FLUSH PRIVILEGES;
    ALTER USER 'root'@'localhost' IDENTIFIED BY '<mat_khau_root_moi>';
    ```
@@ -1621,7 +1621,7 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 
 ## Phụ lục B – Script migration dữ liệu
 
-Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$HOME/eventqr-backup-<thời điểm>.sql" <db>` (mỗi lần một tên mới để lần chạy lại không ghi đè bản sao lưu tốt trước đó) với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới) và `<admin_user>` là tài khoản quản trị MySQL (tài khoản app ở prod không có `ALTER`, còn `mysqldump` 8.0.21+ cần `PROCESS`); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng – lệnh gộp bash/PowerShell có sẵn trong README) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
+Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>` với `BK="$(mktemp "$HOME/eventqr-backup-<thời điểm>-XXXXXX")"` (mỗi lần một file mới, quyền chỉ chủ sở hữu đọc được, không ghi đè bản sao lưu tốt trước đó) với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới) và `<admin_user>` là tài khoản quản trị MySQL (tài khoản app ở prod không có `ALTER`, còn `mysqldump` 8.0.21+ cần `PROCESS`); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng – lệnh gộp bash/PowerShell có sẵn trong README) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 

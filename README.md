@@ -98,10 +98,11 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - Hoặc đặt các biến môi trường cùng tên (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, tùy chọn `DB_URL`) thay cho file.
    - ⚠️ `secrets.properties` được đọc theo **ISO-8859-1** (không phải UTF-8): chỉ dùng ký tự ASCII trong file. Mật khẩu có dấu/ký tự Unicode → đặt bằng **biến môi trường**, hoặc viết dạng escape `\uXXXX` trong file – nếu không, MySQL/admin sẽ nhận một mật khẩu khác với mật khẩu bạn gõ.
    - **Nâng cấp từ bản cũ – bắt buộc đổi tài khoản MySQL:** mật khẩu MySQL của bản cũ nằm trong lịch sử git, **không** chép lại vào `secrets.properties`. Tạo tài khoản riêng cho app và đổi mật khẩu tài khoản cũ (mỗi mật khẩu mới khác nhau). `<backend_host>` là máy **chạy backend** nhìn từ MySQL: `localhost` nếu backend và MySQL cùng máy, còn khác máy thì dùng IP/hostname của máy backend (vd. `'10.0.0.5'`):
+     Trong `GRANT ... ON <db>.*`, MySQL coi `_` và `%` trong tên database là **ký tự đại diện** → phải escape bằng `\` (tên mặc định `event_ticket_db` viết thành `` `event\_ticket\_db` ``), nếu không quyền có thể áp lên cả các schema khác có tên khớp mẫu trên cùng server:
      ```sql
      CREATE USER 'eventqr_app'@'<backend_host>' IDENTIFIED BY '<mật khẩu mới>';
-     GRANT ALL PRIVILEGES ON <db>.* TO 'eventqr_app'@'<backend_host>';          -- dev (ddl-auto=update cần quyền DDL)
-     -- prod (ddl-auto=validate) chỉ cần: GRANT SELECT, INSERT, UPDATE, DELETE ON <db>.* TO 'eventqr_app'@'<backend_host>';
+     GRANT ALL PRIVILEGES ON `event\_ticket\_db`.* TO 'eventqr_app'@'<backend_host>';   -- dev (ddl-auto=update cần quyền DDL)
+     -- prod (ddl-auto=validate) chỉ cần: GRANT SELECT, INSERT, UPDATE, DELETE ON `event\_ticket\_db`.* TO 'eventqr_app'@'<backend_host>';
      ALTER USER 'root'@'localhost' IDENTIFIED BY '<mật khẩu mới khác>';       -- tài khoản có mật khẩu đã lộ (lặp cho mọi host của tài khoản đó)
      ```
      rồi đặt `DB_USERNAME=eventqr_app` và mật khẩu mới vào `secrets.properties`.
@@ -117,14 +118,16 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`; cột thời gian `DATETIME` → `DATETIME(6)`): sao lưu rồi chạy script idempotent, không mất dữ liệu. Script nâng cấp **chỉ chạy khi bản sao lưu thành công** (mã thoát 0 và file khác rỗng). File sao lưu nằm **ngoài thư mục repo** vì chứa dữ liệu cá nhân và hash mật khẩu, và **mỗi lần chạy một tên mới** (gắn thời gian) để lần chạy lại không ghi đè bản sao lưu tốt trước đó – giữ lại bản cuối cùng đã kiểm tra:*
      ```bash
      # bash
-     BK="$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S).sql"
-     mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces \
+     # mktemp tạo sẵn file quyền 600 (chỉ chủ sở hữu đọc được) – dump chứa dữ liệu người dùng + hash mật khẩu
+     BK="$(mktemp "$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")" \
+       && mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces \
                --result-file="$BK" <db> \
        && test -s "$BK" \
        && mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
      ```
      ```powershell
-     # PowerShell (dùng --result-file thay cho ">" để không bị đổi mã hóa file)
+     # PowerShell (dùng --result-file thay cho ">" để không bị đổi mã hóa file; thư mục $HOME trên Windows
+     # mặc định chỉ chủ tài khoản truy cập được – nếu đổi nơi lưu, chọn thư mục riêng tư tương tự)
      $BK = "$HOME\eventqr-backup-$(Get-Date -Format yyyyMMdd-HHmmss).sql"
      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>
      if ($LASTEXITCODE -eq 0 -and (Test-Path $BK) -and (Get-Item $BK).Length -gt 0) {
