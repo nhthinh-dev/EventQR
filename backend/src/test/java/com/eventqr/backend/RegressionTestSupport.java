@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.http.MediaType;
@@ -12,6 +13,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
@@ -24,11 +28,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Tiện ích dùng chung cho các test hồi quy: đăng ký / đăng nhập / tạo sự kiện / đặt vé
  * thông qua API thật (để controller nhận được CustomUserDetails như khi chạy thật).
  *
- * <p>Cấu hình test được nạp qua {@link TestPropertySource}: nguồn này có độ ưu tiên CAO HƠN
- * biến môi trường (SPRING_DATASOURCE_URL...) nên test luôn chạy trên H2 in-memory và
- * {@code create-drop} không bao giờ chạm vào CSDL thật.</p>
+ * <p>Test luôn chạy trên H2 in-memory: DataSource do {@link TestDataSourceConfig} tạo trực tiếp
+ * (không bind bất kỳ thuộc tính spring.datasource.* nào), còn cấu hình test được nạp qua
+ * {@link TestPropertySource} – ưu tiên cao hơn biến môi trường. Vì vậy {@code create-drop}
+ * không bao giờ chạm vào CSDL thật.</p>
  */
 @SpringBootTest
+@Import(TestDataSourceConfig.class)
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @TestPropertySource(locations = "classpath:application-test.properties")
@@ -99,6 +105,14 @@ public abstract class RegressionTestSupport {
                         .content(json(req)))
                 .andExpect(status().isCreated()).andReturn();
         return body(r).get("id").asLong();
+    }
+
+    /** Ảnh PNG hợp lệ (giải mã được) dùng cho các test upload. */
+    protected static byte[] pngBytes() throws Exception {
+        BufferedImage img = new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", out);
+        return out.toByteArray();
     }
 
     /** USER đặt vé; trả về JSON TicketResponse. */

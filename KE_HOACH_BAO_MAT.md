@@ -115,6 +115,7 @@ git rm -r --cached backend/target backend/uploads
 > ```powershell
 > Copy-Item -Recurse backend\uploads $env:TEMP\eventqr-uploads-backup
 > git pull
+> New-Item -ItemType Directory -Force backend\uploads | Out-Null   # pull có thể xóa luôn thư mục
 > Copy-Item -Recurse -Force $env:TEMP\eventqr-uploads-backup\* backend\uploads\
 > ```
 > Từ commit này trở đi, `backend/uploads/` bị `.gitignore` nên git không động tới nữa.

@@ -4,6 +4,7 @@ backend/uploads/
 backend/private-uploads/
 backend/logs/
 backend/secrets.properties
+/secrets.properties
 backend/certs/*.p12
 backend/certs/*.jks
 *.env

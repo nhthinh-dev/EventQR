@@ -97,7 +97,12 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - Điền `DB_USERNAME`, `DB_PASSWORD` (tài khoản MySQL trên máy bạn) và `JWT_SECRET` (sinh bằng `openssl rand -base64 48`).
    - Hoặc đặt các biến môi trường cùng tên (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, tùy chọn `DB_URL`) thay cho file.
    - *Lưu ý: Ở profile mặc định `dev`, không cần tạo trước cơ sở dữ liệu – cờ `createDatabaseIfNotExist=true` tự tạo `event_ticket_db`.*
-   - *Profile `prod` (`SPRING_PROFILES_ACTIVE=prod`) dùng `ddl-auto=validate`: phải chạy `mysql -u <user> -p < backend/schema.sql` trước lần khởi động đầu tiên.*
+   - *Profile `prod` (`SPRING_PROFILES_ACTIVE=prod`) dùng `ddl-auto=validate`: trước lần khởi động đầu tiên phải tạo database **đúng host/tên trong `DB_URL`** rồi nạp lược đồ vào chính database đó:*
+     ```bash
+     mysql -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+     mysql -h <host> -P <port> -u <user> -p <db> < backend/schema.sql
+     ```
+   - *Profile `prod` không tự tạo admin với mật khẩu mặc định: đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
    - *Ảnh upload (`backend/uploads/`) không còn nằm trong git: khi cập nhật một máy đã có dữ liệu, hãy sao lưu thư mục này trước khi `git pull` rồi chép lại sau đó (xem `KE_HOACH_BAO_MAT.md`, mục 0.2).*
 3. **Chạy Server:**
    Mở Terminal tại thư mục `backend` và chạy lệnh:
@@ -110,13 +115,8 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    ```
 4. **Kiểm tra khởi động:**
    - Server Backend sẽ chạy tại cổng: `http://localhost:8080`.
-   - Trên Terminal xuất hiện thông báo tạo tài khoản Admin mặc định:
-     ```text
-     ====== ĐÃ TẠO TÀI KHOẢN ADMIN MẶC ĐỊNH ======
-     Email: admin@gmail.com
-     Mật khẩu: admin123
-     =============================================
-     ```
+   - Lần đầu chạy profile `dev` trên DB trống, log xuất hiện dòng `Đã tạo tài khoản ADMIN admin@gmail.com ...`
+     (mật khẩu demo `admin123` – hãy đổi sau khi đăng nhập; mật khẩu không được in ra log).
    - Truy cập giao diện thử nghiệm API Swagger UI tại: `http://localhost:8080/swagger-ui/index.html`.
 
 ---

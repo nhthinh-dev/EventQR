@@ -3,12 +3,14 @@ package com.eventqr.backend;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 
 import java.time.LocalDateTime;
 import java.util.Map;
 
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -105,6 +107,30 @@ class FunctionalRegressionTest extends RegressionTestSupport {
                 .andExpect(jsonPath("$.content", hasSize(1)));
     }
 
+    /** R7/R12 đúng như Flutter: check-in multipart kèm ảnh, rồi admin xem lịch sử và tải được ảnh. */
+    @Test
+    void r7_r12_checkInWithPhotoAndPhotoIsRetrievable() throws Exception {
+        String admin = adminToken();
+        String user = newUserToken();
+        String org = newOrganizerToken(admin);
+        LocalDateTime start = LocalDateTime.now().plusHours(1);
+        long eventId = createEvent(admin, start, start.plusHours(3), 10);
+        String code = book(user, eventId).get("ticketCode").asText();
+
+        MockMultipartFile photo = new MockMultipartFile("photo", "photo.jpg", "image/png", pngBytes());
+        mvc.perform(auth(multipart("/api/check-ins/with-photo").file(photo)
+                                .param("ticketCode", code).param("eventId", String.valueOf(eventId)), org))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ticketCode").value(code));
+
+        JsonNode history = body(mvc.perform(auth(get("/api/admin/events/" + eventId + "/check-ins"), admin))
+                .andExpect(status().isOk()).andReturn());
+        String photoUrl = history.get("content").get(0).get("photoUrl").asText();
+        mvc.perform(auth(get(photoUrl), admin))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(pngBytes()));
+    }
+
     @Test
     void r10_r11_adminManagesEventsAndUsers() throws Exception {
         String admin = adminToken();
@@ -117,6 +143,12 @@ class FunctionalRegressionTest extends RegressionTestSupport {
         mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
                 .content(json(update))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Doi ten"));
+        // DB có CHECK end_time > start_time: thời gian bằng nhau phải là 400, không phải 500
+        Map<String, Object> equalTimes = Map.of("title", "Sai gio", "location", "HCM",
+                "startTime", start.withNano(0).toString(), "endTime", start.withNano(0).toString(), "capacity", 30);
+        mvc.perform(auth(put("/api/events/" + eventId), admin).contentType(MediaType.APPLICATION_JSON)
+                .content(json(equalTimes))).andExpect(status().isBadRequest());
+
         mvc.perform(auth(delete("/api/events/" + eventId), admin)).andExpect(status().isNoContent());
 
         mvc.perform(auth(get("/api/admin/users"), admin)).andExpect(status().isOk());

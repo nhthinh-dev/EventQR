@@ -59,7 +59,8 @@ public class EventService {
 
     @Transactional
     public EventResponse createEvent(EventRequest request, Long organizerId) {
-        if (request.getEndTime().isBefore(request.getStartTime())) {
+        // DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500.
+        if (!request.getEndTime().isAfter(request.getStartTime())) {
             throw new AppException(ErrorCode.VALIDATION_ERROR);
         }
         User organizer = userRepository.findById(organizerId).orElseThrow(() -> new AppException(ErrorCode.FORBIDDEN));
@@ -84,7 +85,8 @@ public class EventService {
     @Transactional
     public EventResponse updateEvent(Long id, EventRequest request, Long organizerId) {
         Event event = eventRepository.findById(id).orElseThrow(() -> new AppException(ErrorCode.EVENT_NOT_FOUND));
-        if (request.getEndTime().isBefore(request.getStartTime())) {
+        // DB có CHECK (end_time > start_time): bằng nhau cũng phải bị từ chối ở đây (400), không để thành 500.
+        if (!request.getEndTime().isAfter(request.getStartTime())) {
             throw new AppException(ErrorCode.VALIDATION_ERROR);
         }
         

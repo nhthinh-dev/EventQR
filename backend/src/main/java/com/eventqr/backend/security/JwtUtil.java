@@ -11,14 +11,30 @@ import java.util.Date;
 
 @Component
 public class JwtUtil {
-    @Value("${app.jwt.secret}")
-    private String jwtSecret;
+    /** HS256 yêu cầu khóa tối thiểu 256 bit. */
+    static final int MIN_SECRET_BYTES = 32;
 
-    @Value("${app.jwt.expiration-ms}")
-    private long jwtExpirationMs;
+    private final SecretKey signingKey;
+    private final long jwtExpirationMs;
+
+    public JwtUtil(@Value("${app.jwt.secret:}") String jwtSecret,
+                   @Value("${app.jwt.expiration-ms}") long jwtExpirationMs) {
+        // Kiểm tra ngay khi khởi động: thiếu/yếu secret thì app dừng với thông báo rõ ràng,
+        // thay vì khởi động được rồi trả 500 ở lần đăng nhập đầu tiên.
+        if (jwtSecret == null || jwtSecret.isBlank()
+                || jwtSecret.getBytes(StandardCharsets.UTF_8).length < MIN_SECRET_BYTES) {
+            throw new IllegalStateException("app.jwt.secret (JWT_SECRET) phải được cấu hình và dài tối thiểu "
+                    + MIN_SECRET_BYTES + " byte. Sinh bằng: openssl rand -base64 48");
+        }
+        if (jwtExpirationMs <= 0) {
+            throw new IllegalStateException("app.jwt.expiration-ms phải > 0");
+        }
+        this.signingKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+        this.jwtExpirationMs = jwtExpirationMs;
+    }
 
     private SecretKey getSigningKey() {
-        return Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+        return signingKey;
     }
 
     public String generateToken(CustomUserDetails userDetails) {

@@ -7,10 +7,10 @@
 --    * Đối chiếu khi review thay đổi entity: mỗi lần thêm/sửa cột trong entity
 --      phải cập nhật file này (và script nâng cấp trong KE_HOACH_BAO_MAT.md, Phụ lục B).
 --
---  Chạy:  mysql -u <user> -p < schema.sql
+--  Script KHÔNG tự chọn database: chạy vào đúng database mà DB_URL trỏ tới, ví dụ
+--    mysql -h <host> -P <port> -u <user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+--    mysql -h <host> -P <port> -u <user> -p <db> < schema.sql
 -- =====================================================================
-CREATE DATABASE IF NOT EXISTS event_ticket_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE event_ticket_db;
 
 -- 1. Người dùng (USER / ORGANIZER / ADMIN)
 CREATE TABLE IF NOT EXISTS users (
