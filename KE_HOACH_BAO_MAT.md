@@ -261,7 +261,7 @@ class SecurityRegressionTest {
 }
 ```
 
-**Chốt chặn khởi động (Phase 0):** `JwtUtil` từ chối `JWT_SECRET` < 32 byte hoặc trùng khóa đã công khai (so SHA-256); `ProfileSafetyGuard` (EnvironmentPostProcessor) từ chối bật `prod` cùng `dev`/`test` (xét profile active, hoặc `spring.profiles.default` khi không có active); `DataSeeder` chặn mọi ADMIN (kể cả đang khóa) còn dùng `admin123` ở prod. Cột thời gian thống nhất `DATETIME(6)` (schema.sql = script nâng cấp = Hibernate) và `EventService` chuẩn hóa `startTime/endTime` về micro giây trước khi kiểm tra `end > start`.
+**Chốt chặn khởi động (Phase 0):** `JwtUtil` từ chối `JWT_SECRET` < 32 byte hoặc trùng khóa đã công khai (so SHA-256); `ProfileSafetyGuard` (EnvironmentPostProcessor) từ chối bật `prod` cùng `dev`/`test` (xét profile active, hoặc `spring.profiles.default` khi không có active); `DataSeeder` chặn mọi ADMIN (kể cả đang khóa) còn dùng `admin123` ở prod. JWT mang claim `pst` = HMAC(khóa ký, hash mật khẩu) → đổi/xoay mật khẩu (kể cả `ADMIN_RESET_PASSWORD`) làm mọi token cũ của tài khoản đó mất hiệu lực (Phase 3 bổ sung `token_version` cho logout). Cột thời gian thống nhất `DATETIME(6)` (schema.sql = script nâng cấp = Hibernate) và `EventService` chuẩn hóa `startTime/endTime` về micro giây trước khi kiểm tra `end > start`.
 
 **Kiểm tra Phase 0:** `mvn spring-boot:run` khởi động được với `secrets.properties`, chạy R1–R14 OK, `git status` không còn `target/`, `uploads/`.
 
@@ -1655,7 +1655,7 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 
 ## Phụ lục B – Script migration dữ liệu
 
-Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước** (`mysqldump -u root -p event_ticket_db > backup.sql`).
+Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump -u <user> -p event_ticket_db > ~/eventqr-backup.sql`.
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 

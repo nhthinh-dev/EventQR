@@ -5,10 +5,14 @@ import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Date;
 import java.util.HexFormat;
 import java.util.Set;
@@ -27,6 +31,9 @@ public class JwtUtil {
             "31b808f9fe9e9f5d7211fb20e875a2a3338d773ae8dceb243541e0e69ac596f1",
             "39d7267a8e745030a627fac9d0a1cc21867e6b63d46036509bb37b928bd753cf",
             "73bdd008af9807b94271fe53bca8ed247324f4548764686060825c9127c8265a");
+
+    /** Claim chứa dấu vân tay mật khẩu: đổi/xoay mật khẩu ⇒ mọi token phát hành trước đó mất hiệu lực. */
+    static final String PASSWORD_STAMP_CLAIM = "pst";
 
     private final SecretKey signingKey;
     private final long jwtExpirationMs;
@@ -69,6 +76,7 @@ public class JwtUtil {
                 .subject(userDetails.getUsername())
                 .claim("userId", userDetails.getUser().getId())
                 .claim("role", userDetails.getUser().getRole().name())
+                .claim(PASSWORD_STAMP_CLAIM, passwordStamp(userDetails.getPassword()))
                 .issuedAt(new Date())
                 .expiration(new Date((new Date()).getTime() + jwtExpirationMs))
                 .signWith(getSigningKey())
@@ -77,6 +85,34 @@ public class JwtUtil {
 
     public String getEmailFromToken(String token) {
         return Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(token).getPayload().getSubject();
+    }
+
+    /**
+     * Token chỉ còn hiệu lực khi được phát hành cho đúng hash mật khẩu hiện tại của tài khoản.
+     * Token thiếu claim (phát hành trước khi có cơ chế này) bị coi là không hợp lệ → đăng nhập lại một lần.
+     */
+    public boolean isPasswordStampValid(String token, String currentPasswordHash) {
+        try {
+            String stamp = Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(token)
+                    .getPayload().get(PASSWORD_STAMP_CLAIM, String.class);
+            return stamp != null && currentPasswordHash != null
+                    && MessageDigest.isEqual(stamp.getBytes(StandardCharsets.UTF_8),
+                    passwordStamp(currentPasswordHash).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** HMAC (khóa ký) của hash mật khẩu, cắt 128 bit – không để lộ hash BCrypt trong token (JWT đọc được). */
+    String passwordStamp(String passwordHash) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(signingKey.getEncoded(), "HmacSHA256"));
+            byte[] digest = mac.doFinal(("password-stamp:" + passwordHash).getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(digest, 16));
+        } catch (Exception e) {
+            throw new IllegalStateException("Không tạo được dấu vân tay mật khẩu", e);
+        }
     }
 
     public boolean validateToken(String token) {

@@ -14,6 +14,10 @@ backend/secrets-*.properties
 backend/certs/*.p12
 backend/certs/*.jks
 *.env
+# bản dump CSDL (dữ liệu cá nhân, hash mật khẩu) – lưới an toàn, nên ghi dump ra ngoài repo
+backup*.sql
+*-backup*.sql
+*.dump
 
 # ===== Flutter / Android =====
 event_ticket_app/android/build/
