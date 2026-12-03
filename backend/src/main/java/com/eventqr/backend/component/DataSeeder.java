@@ -127,7 +127,10 @@ public class DataSeeder implements SmartInitializingSingleton {
     }
 
     private void bootstrapAdmin() {
-        String password = StringUtils.hasText(initialPassword) ? initialPassword : defaultBootstrapPassword;
+        // Mật khẩu demo dự phòng CHỈ dùng khi không bắt buộc bootstrap tường minh (dev). Ở prod
+        // (require-bootstrap=true) giá trị này bị bỏ qua dù có lọt vào secrets.properties dùng chung.
+        String password = StringUtils.hasText(initialPassword) ? initialPassword
+                : (requireBootstrap ? null : defaultBootstrapPassword);
         if (!StringUtils.hasText(password)) {
             if (requireBootstrap) {
                 throw new IllegalStateException("CSDL chưa có tài khoản ADMIN. Đặt ADMIN_INITIAL_PASSWORD "
@@ -135,6 +138,10 @@ public class DataSeeder implements SmartInitializingSingleton {
             }
             log.warn("Chưa có tài khoản ADMIN và không cấu hình ADMIN_INITIAL_PASSWORD → bỏ qua việc tạo admin.");
             return;
+        }
+        // Kiểm tra mật khẩu hiệu lực TRƯỚC khi ghi DB: lỗi cấu hình không được để lại tài khoản demo đã lưu.
+        if (forbidDefaultPassword && LEGACY_DEFAULT_PASSWORD.equals(password)) {
+            throw new IllegalStateException("Không được tạo ADMIN với mật khẩu demo mặc định ở môi trường này.");
         }
         assertWithinBcryptLimit(password);
         User admin = User.builder()

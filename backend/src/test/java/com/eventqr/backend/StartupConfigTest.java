@@ -200,6 +200,29 @@ class StartupConfigTest {
     }
 
     @Test
+    void prodIgnoresInheritedDemoBootstrapPassword() {
+        // secrets.properties dùng chung lỡ chứa app.admin.default-bootstrap-password → prod vẫn đòi ADMIN_INITIAL_PASSWORD
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findByEmail(any())).thenReturn(Optional.empty());
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(false);
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "", "admin123", false, true, true).run())
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("ADMIN_INITIAL_PASSWORD");
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "", "Some-Other-Pass1", false, true, true).run())
+                .isInstanceOf(IllegalStateException.class);
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void demoBootstrapPasswordIsRejectedBeforeInsertWhenForbidden() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findByEmail(any())).thenReturn(Optional.empty());
+        when(repo.existsByRole(Role.ADMIN)).thenReturn(false);
+        assertThatThrownBy(() -> seeder(repo, ENCODER, "", "admin123", false, false, true).run())
+                .isInstanceOf(IllegalStateException.class);
+        verify(repo, never()).save(any());
+    }
+
+    @Test
     void bootstrapPasswordOverBcryptLimitIsRejected() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail(any())).thenReturn(Optional.empty());

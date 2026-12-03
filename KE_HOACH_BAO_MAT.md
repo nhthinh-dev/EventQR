@@ -628,9 +628,10 @@ Hash cũ (cost 10) **vẫn đăng nhập được**, vì BCrypt đọc cost từ
 @Transactional
 public UserDetails updatePassword(UserDetails details, String newEncodedPassword) {
     User u = ((CustomUserDetails) details).getUser();
-    u.setPassword(newEncodedPassword);
-    userRepository.save(u);
-    return new CustomUserDetails(u);
+    // users.password là updatable=false (Phase 0): save() KHÔNG ghi cột này → phải dùng UPDATE một cột
+    userRepository.updatePassword(u.getId(), newEncodedPassword);
+    // Trả về đúng trạng thái đã lưu để token phát hành sau đó mang dấu vân tay của hash mới
+    return new CustomUserDetails(userRepository.findById(u.getId()).orElseThrow());
 }
 ```
 
@@ -640,7 +641,7 @@ public UserDetails updatePassword(UserDetails details, String newEncodedPassword
 
 ```java
 @Builder.Default
-@Column(name = "token_version", columnDefinition = "int not null default 0")
+@Column(name = "token_version", columnDefinition = "int not null default 0", updatable = false) // chỉ đổi qua bumpTokenVersion
 private Integer tokenVersion = 0;
 ```
 
@@ -652,68 +653,44 @@ private Integer tokenVersion = 0;
 int bumpTokenVersion(@Param("id") Long id);
 ```
 
-**b) Viết lại `JwtUtil`: secret dạng base64, có issuer, parse một lần:**
+**b) Mở rộng `JwtUtil` hiện có (KHÔNG viết lại):** Phase 0 đã có kiểm tra khóa lúc khởi động (≥ 32 byte, từ chối khóa đã công khai, thời hạn ≥ 1 phút), parser bất biến dùng lại, `parseVerifiedClaims` (xác minh chữ ký một lần) và claim dấu vân tay mật khẩu `pst`. Phase 3 chỉ **thêm**:
 
 ```java
-@Component
-public class JwtUtil {
-    private static final String ISSUER = "eventqr-api";
-    private final SecretKey key;
-    private final long expirationMs;
+private static final String ISSUER = "eventqr-api";
+// constructor: this.parser = Jwts.parser().verifyWith(signingKey).requireIssuer(ISSUER).build();
 
-    public JwtUtil(@Value("${app.jwt.secret}") String secret,
-                   @Value("${app.jwt.expiration-ms}") long expirationMs) {
-        byte[] bytes = Decoders.BASE64.decode(secret);
-        if (bytes.length < 32) throw new IllegalStateException("app.jwt.secret phải >= 256 bit");
-        this.key = Keys.hmacShaKeyFor(bytes);
-        this.expirationMs = expirationMs;
-    }
-
-    public String generateToken(CustomUserDetails d) { return generateToken(d.getUser()); }
-
-    public String generateToken(User u) {
-        Date now = new Date();
-        return Jwts.builder()
-                .issuer(ISSUER)
-                .subject(u.getEmail())
-                .claim("userId", u.getId())
-                .claim("role", u.getRole().name())
-                .claim("tv", u.getTokenVersion())
-                .issuedAt(now)
-                .expiration(new Date(now.getTime() + expirationMs))
-                .signWith(key, Jwts.SIG.HS256)
-                .compact();
-    }
-
-    public Optional<Claims> parse(String token) {
-        try {
-            return Optional.of(Jwts.parser().verifyWith(key).requireIssuer(ISSUER).build()
-                    .parseSignedClaims(token).getPayload());
-        } catch (JwtException | IllegalArgumentException e) {
-            return Optional.empty();
-        }
-    }
-}
+// generateToken(...): thêm vào builder, GIỮ NGUYÊN claim PASSWORD_STAMP_CLAIM
+        .issuer(ISSUER)
+        .claim("tv", user.getTokenVersion())
 ```
+
+Giữ cách đọc `JWT_SECRET` hiện tại (byte UTF-8) – đổi sang base64 sẽ làm hỏng khóa đang dùng.
 
 **c) `JwtAuthenticationFilter` kiểm tra khóa tài khoản và `tokenVersion`:**
 
 ```java
-String jwt = parseJwt(request);
-if (jwt != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-    jwtUtil.parse(jwt).ifPresent(claims ->
+try {
+    String jwt = parseJwt(request);
+    Claims claims = jwt == null ? null : jwtUtil.parseVerifiedClaims(jwt);           // xác minh chữ ký MỘT lần
+    if (claims != null && SecurityContextHolder.getContext().getAuthentication() == null) {
         userRepository.findByEmail(claims.getSubject())
             .filter(u -> !Boolean.FALSE.equals(u.getIsActive()))                       // bị khóa → không xác thực
-            .filter(u -> Objects.equals(u.getTokenVersion(), claims.get("tv", Integer.class))) // đã logout/đổi mk → token cũ vô hiệu
+            .filter(u -> jwtUtil.isPasswordStampValid(claims, u.getPassword()))        // GIỮ từ Phase 0: đổi/xoay mk (kể cả ADMIN_RESET_PASSWORD) → token cũ vô hiệu
+            .filter(u -> Objects.equals(u.getTokenVersion(), claims.get("tv", Integer.class))) // logout / khóa → token cũ vô hiệu
             .ifPresent(u -> {
                 CustomUserDetails d = new CustomUserDetails(u);
                 var auth = new UsernamePasswordAuthenticationToken(d, null, d.getAuthorities());
                 auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                 SecurityContextHolder.getContext().setAuthentication(auth);
-            }));
+            });
+    }
+} catch (Exception e) {
+    logger.debug("Bỏ qua token không hợp lệ", e);
 }
-filterChain.doFilter(request, response);
+filterChain.doFilter(request, response);                                              // gọi đúng một lần, ngoài khối try
 ```
+
+> `tokenVersion` **bổ sung** chứ không thay thế dấu vân tay mật khẩu: `DataSeeder.resetAdminPassword()` chỉ ghi cột `password` (không biết tới `tokenVersion`), nên bỏ claim `pst` sẽ làm token cũ sống sót sau khi xoay mật khẩu lúc khởi động. Khi thêm `tokenVersion`, cho `resetAdminPassword()` gọi thêm `bumpTokenVersion(id)` trong cùng giao dịch.
 
 Request không xác thực được sẽ nhận **401** qua `JwtAuthenticationEntryPoint`. Flutter đã sẵn có xử lý 401: xóa token và về màn đăng nhập.
 
@@ -736,7 +713,7 @@ public ResponseEntity<Void> logout(@AuthenticationPrincipal CustomUserDetails me
 
 **f) Đổi mật khẩu** (để thay `admin123` và cho người dùng tự đổi):
 
-`PUT /api/users/me/password` với body `{currentPassword, newPassword}`. Xử lý: kiểm tra `passwordEncoder.matches`, sai thì `WRONG_PASSWORD`; kiểm tra policy, không đạt thì `WEAK_PASSWORD`; lưu hash mới; tăng `tokenVersion`; trả về `{ "token": "<token mới>" }` để app giữ phiên hiện tại.
+`PUT /api/users/me/password` với body `{currentPassword, newPassword}`. Xử lý: kiểm tra `passwordEncoder.matches`, sai thì `WRONG_PASSWORD`; kiểm tra policy, không đạt thì `WEAK_PASSWORD`; lưu hash mới **qua `userRepository.updatePassword`** (không `save()`); tăng `tokenVersion`; trả về `{ "token": "<token mới>" }` để app giữ phiên hiện tại.
 
 ### 3.3 Đăng nhập: chống dò email + tài khoản admin mặc định
 
@@ -744,20 +721,7 @@ Sửa `AuthService.login`:
 - **Xác thực mật khẩu trước, kiểm tra khóa sau.** Hiện tại code tìm email rồi báo `ACCOUNT_LOCKED` trước khi kiểm tra mật khẩu, nên kẻ tấn công biết được email nào tồn tại.
 - Chuẩn hóa email `trim().toLowerCase()` ở cả đăng ký và đăng nhập. MySQL đang dùng collation không phân biệt hoa/thường nên email cũ vẫn khớp.
 
-`DataSeeder`:
-
-```java
-@Value("${app.admin.initial-password:}") private String initialPassword;
-...
-if (!userRepository.existsByEmail("admin@gmail.com")) {
-    boolean generated = !StringUtils.hasText(initialPassword);
-    String pwd = generated ? randomPassword(16) : initialPassword;   // SecureRandom
-    // ... save admin với passwordEncoder.encode(pwd)
-    if (generated) log.warn("Đã tạo admin@gmail.com với mật khẩu tạm: {} – HÃY ĐỔI NGAY", pwd);
-}
-```
-
-Với DB hiện có (admin đang dùng `admin123`): đăng nhập rồi đổi ngay qua API 3.2f.
+`DataSeeder`: **giữ nguyên chính sách đã hoàn thiện ở Phase 0** – không sinh mật khẩu ngẫu nhiên, **không bao giờ ghi mật khẩu ra log** (chỉ log "đã tạo tài khoản ADMIN <email>"). Prod bắt buộc `ADMIN_INITIAL_PASSWORD` tường minh cho DB mới; admin còn dùng `admin123` thì xoay bằng `ADMIN_RESET_PASSWORD` hoặc đổi qua API 3.2f.
 
 ### 3.4 Giới hạn số lần đăng nhập sai (không cần thư viện ngoài)
 
@@ -1657,7 +1621,7 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 
 ## Phụ lục B – Script migration dữ liệu
 
-Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <user> -p event_ticket_db > ~/eventqr-backup.sql` (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
+Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <user> -p <db> > ~/eventqr-backup.sql` với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 
