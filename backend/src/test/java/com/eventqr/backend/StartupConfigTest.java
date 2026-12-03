@@ -223,6 +223,19 @@ class StartupConfigTest {
     }
 
     @Test
+    void blankOrInvalidAdminEmailIsRejectedBeforeInsert() {
+        for (String bad : new String[]{"", "   ", " admin@gmail.com", "khong-phai-email"}) {
+            UserRepository repo = mock(UserRepository.class);
+            when(repo.findByEmail(any())).thenReturn(Optional.empty());
+            when(repo.existsByRole(Role.ADMIN)).thenReturn(false);
+            DataSeeder seeder = seeder(repo, ENCODER, "N3w-Strong-Pass", false, true, true);
+            ReflectionTestUtils.setField(seeder, "adminEmail", bad);
+            assertThatThrownBy(seeder::run).isInstanceOf(IllegalStateException.class).hasMessageContaining("ADMIN_EMAIL");
+            verify(repo, never()).save(any());
+        }
+    }
+
+    @Test
     void bootstrapPasswordOverBcryptLimitIsRejected() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail(any())).thenReturn(Optional.empty());

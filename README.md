@@ -96,6 +96,7 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - Sao chép `backend/secrets.example.properties` thành `backend/secrets.properties` (file này đã nằm trong `.gitignore`).
    - Điền `DB_USERNAME`, `DB_PASSWORD` (tài khoản MySQL trên máy bạn) và `JWT_SECRET` (sinh bằng `openssl rand -base64 48`). App từ chối khởi động nếu `JWT_SECRET` ngắn hơn 32 byte hoặc trùng một khóa đã công khai trong repo (khóa cũ trong `application.properties`, chuỗi mẫu) – deployment cũ phải sinh khóa mới, mọi token cũ hết hiệu lực.
    - Hoặc đặt các biến môi trường cùng tên (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, tùy chọn `DB_URL`) thay cho file.
+   - ⚠️ `secrets.properties` được đọc theo **ISO-8859-1** (không phải UTF-8): chỉ dùng ký tự ASCII trong file. Mật khẩu có dấu/ký tự Unicode → đặt bằng **biến môi trường**, hoặc viết dạng escape `\uXXXX` trong file – nếu không, MySQL/admin sẽ nhận một mật khẩu khác với mật khẩu bạn gõ.
    - **Nâng cấp từ bản cũ – bắt buộc đổi tài khoản MySQL:** mật khẩu MySQL của bản cũ nằm trong lịch sử git, **không** chép lại vào `secrets.properties`. Tạo tài khoản riêng cho app và đổi mật khẩu tài khoản cũ (mỗi mật khẩu mới khác nhau). `<backend_host>` là máy **chạy backend** nhìn từ MySQL: `localhost` nếu backend và MySQL cùng máy, còn khác máy thì dùng IP/hostname của máy backend (vd. `'10.0.0.5'`):
      ```sql
      CREATE USER 'eventqr_app'@'<backend_host>' IDENTIFIED BY '<mật khẩu mới>';
@@ -113,18 +114,20 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
      mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
      mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/schema.sql"
      ```
-   - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`; cột thời gian `DATETIME` → `DATETIME(6)`): sao lưu rồi chạy script idempotent, không mất dữ liệu. Script nâng cấp **chỉ chạy khi bản sao lưu thành công** (mã thoát 0 và file khác rỗng). File sao lưu nằm **ngoài thư mục repo** vì chứa dữ liệu cá nhân và hash mật khẩu:*
+   - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`; cột thời gian `DATETIME` → `DATETIME(6)`): sao lưu rồi chạy script idempotent, không mất dữ liệu. Script nâng cấp **chỉ chạy khi bản sao lưu thành công** (mã thoát 0 và file khác rỗng). File sao lưu nằm **ngoài thư mục repo** vì chứa dữ liệu cá nhân và hash mật khẩu, và **mỗi lần chạy một tên mới** (gắn thời gian) để lần chạy lại không ghi đè bản sao lưu tốt trước đó – giữ lại bản cuối cùng đã kiểm tra:*
      ```bash
      # bash
+     BK="$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S).sql"
      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces \
-               --result-file="$HOME/eventqr-backup.sql" <db> \
-       && test -s "$HOME/eventqr-backup.sql" \
+               --result-file="$BK" <db> \
+       && test -s "$BK" \
        && mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
      ```
      ```powershell
      # PowerShell (dùng --result-file thay cho ">" để không bị đổi mã hóa file)
-     mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$HOME\eventqr-backup.sql" <db>
-     if ($LASTEXITCODE -eq 0 -and (Get-Item "$HOME\eventqr-backup.sql").Length -gt 0) {
+     $BK = "$HOME\eventqr-backup-$(Get-Date -Format yyyyMMdd-HHmmss).sql"
+     mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>
+     if ($LASTEXITCODE -eq 0 -and (Test-Path $BK) -and (Get-Item $BK).Length -gt 0) {
        mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
      } else { Write-Error "Sao lưu thất bại – KHÔNG chạy nâng cấp" }
      ```

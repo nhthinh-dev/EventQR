@@ -91,6 +91,7 @@ public class DataSeeder implements SmartInitializingSingleton {
     }
 
     private void resetAdminPassword(Optional<User> target) {
+        assertUsableAdminEmail();
         if (!StringUtils.hasText(initialPassword)) {
             throw new IllegalStateException("ADMIN_RESET_PASSWORD=true nhưng chưa đặt ADMIN_INITIAL_PASSWORD tường minh.");
         }
@@ -112,6 +113,15 @@ public class DataSeeder implements SmartInitializingSingleton {
         userRepository.updatePassword(admin.getId(), passwordEncoder.encode(initialPassword));
         log.warn("Đã xoay mật khẩu tài khoản ADMIN {} theo ADMIN_INITIAL_PASSWORD. "
                 + "Hãy gỡ ADMIN_RESET_PASSWORD khỏi cấu hình.", adminEmail);
+    }
+
+    /** ADMIN_EMAIL rỗng/khoảng trắng/sai dạng → tài khoản tạo ra không đăng nhập được (LoginRequest @NotBlank @Email). */
+    private void assertUsableAdminEmail() {
+        String email = adminEmail == null ? "" : adminEmail;
+        if (!email.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) {
+            throw new IllegalStateException("ADMIN_EMAIL không hợp lệ: '" + adminEmail
+                    + "'. Đặt một địa chỉ email đầy đủ, không khoảng trắng (vd. admin@example.com).");
+        }
     }
 
     private static void assertWithinBcryptLimit(String password) {
@@ -139,7 +149,9 @@ public class DataSeeder implements SmartInitializingSingleton {
             log.warn("Chưa có tài khoản ADMIN và không cấu hình ADMIN_INITIAL_PASSWORD → bỏ qua việc tạo admin.");
             return;
         }
-        // Kiểm tra mật khẩu hiệu lực TRƯỚC khi ghi DB: lỗi cấu hình không được để lại tài khoản demo đã lưu.
+        // Kiểm tra email + mật khẩu hiệu lực TRƯỚC khi ghi DB: lỗi cấu hình không được để lại một tài khoản
+        // không dùng được (bootstrap sẽ không chạy lại vì existsByRole(ADMIN) đã đúng).
+        assertUsableAdminEmail();
         if (forbidDefaultPassword && LEGACY_DEFAULT_PASSWORD.equals(password)) {
             throw new IllegalStateException("Không được tạo ADMIN với mật khẩu demo mặc định ở môi trường này.");
         }

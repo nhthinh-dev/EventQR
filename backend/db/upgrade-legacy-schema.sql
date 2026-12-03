@@ -14,7 +14,7 @@
 --  * SAO LƯU TRƯỚC, ra NGOÀI thư mục repo (dump chứa dữ liệu cá nhân + hash mật khẩu), và chỉ nâng cấp
 --    khi sao lưu thành công (xem README – có bản bash và PowerShell):
 --      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces
---                --result-file="$HOME/eventqr-backup.sql" <db> && test -s "$HOME/eventqr-backup.sql" && <lệnh dưới>
+--                --result-file="$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S).sql" <db> && test -s <file đó> && <lệnh dưới>
 --  * Mọi lệnh chạy từ thư mục gốc repo.
 --  * Chạy vào đúng database mà DB_URL trỏ tới:
 --      mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"

@@ -1260,7 +1260,7 @@ Các chỗ phải sửa theo để **không đổi giao diện**:
 |---|---|
 | `TicketService.getMyTickets` | chỉ lấy vé có booking `CONFIRMED` (`findByBookingUserIdAndBookingStatus`), nên vé đã hủy vẫn “biến mất” như trước |
 | `BookingService.getMyBookings` | dùng luôn query trên, bỏ vòng lặp O(n²) |
-| `EventService.deleteEvent` | trước khi xóa sự kiện: xóa `event_staff`, rồi vé và booking **đã hủy** của sự kiện (`@Modifying` JPQL: `delete from Ticket t where t.booking.id in (select b.id from Booking b where b.event.id = :id)`, sau đó `delete from Booking b where b.event.id = :id`) |
+| `EventService.deleteEvent` | **không xóa lịch sử đặt vé**: đổi điều kiện chặn từ “có booking `CONFIRMED`” sang “có **bất kỳ** booking nào” (`bookingRepository.existsByEventId(id)`, kể cả `CANCELLED`) → vẫn trả **409 `EVENT_HAS_BOOKINGS`** như cũ; muốn ẩn sự kiện thì admin đặt `status = CLOSED` (đóng/lưu trữ) thay vì xóa. Chỉ sự kiện **chưa từng có booking** mới xóa được (xóa `event_staff` trước). Không thêm lệnh `delete` hàng loạt nào cho `Booking`/`Ticket` |
 | Đếm chỗ / danh sách người tham dự | đã lọc `CONFIRMED`, không cần sửa |
 
 ### 5.6 Migration vé cũ (chạy một lần)
@@ -1621,7 +1621,7 @@ Flutter `--dart-define`: `API_BASE_URL`, `USE_DEV_CA`.
 
 ## Phụ lục B – Script migration dữ liệu
 
-Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$HOME/eventqr-backup.sql" <db>` với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới) và `<admin_user>` là tài khoản quản trị MySQL (tài khoản app ở prod không có `ALTER`, còn `mysqldump` 8.0.21+ cần `PROCESS`); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng – lệnh gộp bash/PowerShell có sẵn trong README) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
+Các bảng và cột `audit_logs`, `users.token_version`, `tickets.qr_secret` được Hibernate (`ddl-auto=update`) **tự tạo** khi khởi động. Các bước còn lại cần chạy tay: **sao lưu DB trước**, ghi file **ra ngoài thư mục repo** (bản dump chứa dữ liệu cá nhân và hash mật khẩu, không được lọt vào git): `mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$HOME/eventqr-backup-<thời điểm>.sql" <db>` (mỗi lần một tên mới để lần chạy lại không ghi đè bản sao lưu tốt trước đó) với `<host>`, `<port>`, `<db>` lấy **đúng từ `DB_URL`** (cùng giá trị dùng cho mọi lệnh migration bên dưới) và `<admin_user>` là tài khoản quản trị MySQL (tài khoản app ở prod không có `ALTER`, còn `mysqldump` 8.0.21+ cần `PROCESS`); chỉ chạy tiếp khi lệnh dump thành công (mã thoát 0, file khác rỗng – lệnh gộp bash/PowerShell có sẵn trong README) (`--protocol=TCP` để đi đúng host/port trong `DB_URL`, không lạc sang Unix socket). **Dừng hết instance bản cũ** trước khi xoay mật khẩu admin: bản cũ còn ghi cột `password` khi lưu hồ sơ.
 
 **0. Nâng cấp DB tạo từ `schema.sql` bản cũ (Phase 0)**
 
@@ -1652,7 +1652,7 @@ SELECT e.id, u.id FROM events e CROSS JOIN users u WHERE u.role = 'ORGANIZER';
 
 **2. Chuyển ảnh check-in cũ sang thư mục riêng tư (Phase 4)**
 
-Dùng **đúng database trong `DB_URL`** (`$db`) cho cả bước đọc danh sách lẫn bước cập nhật, và **chỉ** cập nhật `photo_url` khi mọi file đã nằm ở thư mục mới:
+Dùng **đúng database trong `DB_URL`** (`$db`) cho cả bước đọc danh sách lẫn bước cập nhật. Thứ tự an toàn: **sao chép** (không di chuyển) → kiểm tra đủ và khớp nội dung → cập nhật `photo_url` → **chỉ khi UPDATE thành công** mới xóa bản gốc. Lỗi ở bất kỳ bước nào thì `uploads/` vẫn nguyên vẹn và DB vẫn trỏ đúng ảnh cũ; chạy lại được nhiều lần:
 
 ```powershell
 cd backend
@@ -1663,15 +1663,22 @@ New-Item -ItemType Directory -Force private-uploads\checkins | Out-Null
 $files = mysql @conn -N -D $db -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM check_ins WHERE photo_url LIKE '/uploads/%'"
 if ($LASTEXITCODE -ne 0) { throw "Không đọc được danh sách ảnh từ database $db" }
 
-$missing = @()
-foreach ($f in ($files | Where-Object { $_ })) {
-  if (Test-Path "uploads\$f") { Move-Item "uploads\$f" "private-uploads\checkins\$f" }
-  if (-not (Test-Path "private-uploads\checkins\$f")) { $missing += $f }
+$files = @($files | Where-Object { $_ })
+$bad = @()
+foreach ($f in $files) {                                        # 1. SAO CHÉP + kiểm tra (bản gốc giữ nguyên)
+  $src = "uploads\$f"; $dst = "private-uploads\checkins\$f"
+  if (-not (Test-Path $src)) { $bad += "$f (không có trong uploads)"; continue }
+  Copy-Item $src $dst -Force
+  if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) { $bad += "$f (bản sao không khớp)" }
 }
-if ($missing.Count -gt 0) { throw "Thiếu $($missing.Count) ảnh – KHÔNG cập nhật photo_url: $($missing -join ', ')" }
+if ($bad.Count -gt 0) { throw "KHÔNG cập nhật photo_url, uploads giữ nguyên. Lỗi: $($bad -join '; ')" }
 
+# 2. Cập nhật DB – chỉ khi mọi bản sao đã đủ và khớp
 mysql @conn -D $db -e "UPDATE check_ins SET photo_url = REPLACE(photo_url, '/uploads/', '/api/files/checkins/') WHERE photo_url LIKE '/uploads/%'"
-if ($LASTEXITCODE -ne 0) { throw "Cập nhật photo_url thất bại – ảnh đã chuyển, chạy lại lệnh UPDATE" }
+if ($LASTEXITCODE -ne 0) { throw "UPDATE photo_url thất bại – uploads giữ nguyên, DB vẫn trỏ ảnh cũ; sửa lỗi rồi chạy lại" }
+
+# 3. Chỉ sau khi UPDATE thành công mới xóa bản gốc (ảnh không còn được phục vụ công khai)
+foreach ($f in $files) { Remove-Item "uploads\$f" }
 ```
 
 **3. Vé cũ (Phase 5):** chạy backend một lần với `--app.migration.harden-tickets=true` (mục 5.6).
