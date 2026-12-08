@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../data/ticket_repository.dart';
+import 'dynamic_ticket_qr.dart';
 
 class MyTicketsScreen extends ConsumerWidget {
   const MyTicketsScreen({super.key});
@@ -134,17 +134,7 @@ class MyTicketsScreen extends ConsumerWidget {
                             children: [
                               Text(ticket.eventTitle, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18), textAlign: TextAlign.center),
                               const SizedBox(height: 16),
-                              Container(
-                                width: 216,
-                                height: 216,
-                                padding: const EdgeInsets.all(8),
-                                color: Colors.white,
-                                child: QrImageView(
-                                  data: ticket.ticketCode,
-                                  version: QrVersions.auto,
-                                  size: 200.0,
-                                ),
-                              ),
+                              DynamicTicketQr(ticket: ticket),
                               const SizedBox(height: 16),
                               Text(ticket.ticketCode, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 2)),
                             ],

@@ -153,7 +153,8 @@ public class EventService {
     @Transactional
     public void deleteEvent(Long id, User me) {
         Event event = eventRepository.findById(id).orElseThrow(() -> new AppException(ErrorCode.EVENT_NOT_FOUND));
-        if (bookingRepository.countByEventIdAndStatus(id, BookingStatus.CONFIRMED) > 0) {
+        // Không xóa lịch sử đặt vé: có BẤT KỲ booking nào (kể cả đã hủy mềm) → 409; muốn ẩn thì đặt status CLOSED
+        if (bookingRepository.existsByEventId(id)) {
             throw new AppException(ErrorCode.EVENT_HAS_BOOKINGS);
         }
         staffRepository.deleteByEventId(id);

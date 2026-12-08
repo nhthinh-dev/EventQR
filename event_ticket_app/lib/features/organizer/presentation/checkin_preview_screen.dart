@@ -80,7 +80,8 @@ class _CheckInPreviewScreenState extends ConsumerState<CheckInPreviewScreen> {
         // Chuyá»ƒn sang mÃ n hÃ¬nh thÃ nh cÃ´ng
         context.pushReplacement('/organizer/result', extra: {
           'eventId': widget.eventId,
-          'ticketCode': widget.ticketCode,
+          // Hiển thị mã vé gọn (server trả), không phải cả chuỗi QR động EQR1.<mã>.<cửa sổ>.<chữ ký>
+          'ticketCode': _ticketInfo?['ticketCode'] ?? widget.ticketCode,
           'attendeeName': _ticketInfo?['attendeeName'],
           'eventTitle': _ticketInfo?['eventTitle']
         });

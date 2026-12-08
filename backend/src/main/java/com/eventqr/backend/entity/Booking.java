@@ -4,7 +4,7 @@ import jakarta.persistence.*;
 import lombok.*;
 import java.time.LocalDateTime;
 
-@Entity @Table(name = "bookings")
+@Entity @Table(name = "bookings", uniqueConstraints = @UniqueConstraint(name = "uq_bookings_user_event", columnNames = {"user_id", "event_id"}))
 @Data @NoArgsConstructor @AllArgsConstructor @Builder
 public class Booking {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)

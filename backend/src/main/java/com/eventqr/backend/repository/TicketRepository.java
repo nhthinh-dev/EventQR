@@ -9,6 +9,12 @@ import java.util.Optional;
 public interface TicketRepository extends JpaRepository<Ticket, Long> {
     Optional<Ticket> findByTicketCode(String ticketCode);
     List<Ticket> findByBookingUserId(Long userId);
+    boolean existsByTicketCode(String ticketCode);
+    Optional<Ticket> findByBookingId(Long bookingId);
+
+    /** Vé của tôi (chỉ booking CONFIRMED – vé đã hủy mềm "biến mất" như trước), kèm sự kiện trong 1 query. */
+    @EntityGraph(attributePaths = "booking.event")
+    List<Ticket> findByBookingUserIdAndBookingStatusOrderByIdAsc(Long userId, BookingStatus status);
 
     /** Tra vé TRONG PHẠM VI một sự kiện: vé của sự kiện khác và vé không tồn tại cho cùng kết quả (rỗng). */
     @EntityGraph(attributePaths = {"booking.user", "booking.event"})
