@@ -124,6 +124,20 @@ class AdminRepository {
     }
   }
 
+  /// Nhật ký truy vết (chỉ ADMIN). Trả về PageResponse dạng Map: content, page, size, totalPages, last.
+  Future<Map<String, dynamic>> getAuditLogs({String? action, int page = 0, int size = 30}) async {
+    try {
+      final response = await _dio.get('/api/admin/audit-logs', queryParameters: {
+        if (action != null) 'action': action,
+        'page': page,
+        'size': size,
+      });
+      return response.data as Map<String, dynamic>;
+    } on DioException catch (e) {
+      throw AppException.fromDio(e);
+    }
+  }
+
   Future<String> uploadImage(File file) async {
     try {
       String fileName = file.path.split('/').last;

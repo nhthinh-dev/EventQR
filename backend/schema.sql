@@ -81,3 +81,23 @@ CREATE TABLE IF NOT EXISTS check_ins (
   CONSTRAINT fk_checkins_ticket FOREIGN KEY (ticket_id) REFERENCES tickets(id),
   CONSTRAINT fk_checkins_by FOREIGN KEY (checked_in_by) REFERENCES users(id)
 );
+
+-- 6. Nhật ký truy vết (Phase 2). action là VARCHAR (không phải ENUM) để thêm hành động mới không cần ALTER.
+--    Không có khóa ngoại: log phải còn nguyên kể cả khi đối tượng liên quan bị xóa.
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  action VARCHAR(40) NOT NULL,
+  result VARCHAR(10) NOT NULL,
+  actor_id BIGINT NULL,
+  actor_email VARCHAR(150) NULL,
+  target_type VARCHAR(30) NULL,
+  target_id BIGINT NULL,
+  error_code VARCHAR(50) NULL,
+  details VARCHAR(1000) NULL,
+  ip VARCHAR(45) NULL,
+  user_agent VARCHAR(255) NULL,
+  created_at DATETIME(6) NOT NULL,
+  INDEX idx_audit_action_time (action, created_at),
+  INDEX idx_audit_actor (actor_id),
+  INDEX idx_audit_target (target_type, target_id)
+);

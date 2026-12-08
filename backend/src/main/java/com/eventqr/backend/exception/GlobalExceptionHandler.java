@@ -1,12 +1,17 @@
 package com.eventqr.backend.exception;
 
+import com.eventqr.backend.security.JwtAccessDeniedHandler;
+import com.eventqr.backend.service.AuditService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -31,7 +36,10 @@ import java.util.Map;
  */
 @Slf4j
 @RestControllerAdvice
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
+
+    private final AuditService audit;
 
     static ResponseEntity<Map<String, Object>> body(HttpStatusCode status, String code, String message) {
         Map<String, Object> b = new HashMap<>();
@@ -63,7 +71,8 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ConstraintViolationException.class, HandlerMethodValidationException.class,
             MethodArgumentTypeMismatchException.class, MissingServletRequestParameterException.class,
             MissingServletRequestPartException.class, HttpMessageNotReadableException.class,
-            HttpMediaTypeNotSupportedException.class, IllegalArgumentException.class})
+            HttpMediaTypeNotSupportedException.class, IllegalArgumentException.class,
+            RequestRejectedException.class})
     public ResponseEntity<Map<String, Object>> handleBadRequest(Exception ex) {
         log.debug("Bad request: {}", ex.getMessage());
         return body(ErrorCode.VALIDATION_ERROR);
@@ -96,7 +105,8 @@ public class GlobalExceptionHandler {
      * ExceptionTranslationFilter mà rơi vào đây – nếu không có handler này nó thành 500.
      */
     @ExceptionHandler(AccessDeniedException.class)
-    public ResponseEntity<Map<String, Object>> handleDenied(AccessDeniedException ex) {
+    public ResponseEntity<Map<String, Object>> handleDenied(AccessDeniedException ex, HttpServletRequest req) {
+        JwtAccessDeniedHandler.auditDenied(audit, req.getMethod() + " " + req.getRequestURI());
         return body(ErrorCode.FORBIDDEN);
     }
 

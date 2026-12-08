@@ -1,53 +1,68 @@
 package com.eventqr.backend.service;
 
 import com.eventqr.backend.dto.TicketResponse;
+import com.eventqr.backend.dto.TicketVerifyResponse;
 import com.eventqr.backend.entity.Ticket;
+import com.eventqr.backend.entity.User;
+import com.eventqr.backend.entity.enums.AuditAction;
+import com.eventqr.backend.entity.enums.TicketStatus;
 import com.eventqr.backend.exception.AppException;
 import com.eventqr.backend.exception.ErrorCode;
 import com.eventqr.backend.repository.TicketRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class TicketService {
     private final TicketRepository ticketRepository;
+    private final AuditService audit;
 
+    @Transactional(readOnly = true)
     public List<TicketResponse> getMyTickets(Long userId) {
-        return ticketRepository.findByBookingUserId(userId).stream()
-                .map(TicketResponse::from)
-                .collect(Collectors.toList());
+        return ticketRepository.findByBookingUserId(userId).stream().map(TicketResponse::from).toList();
     }
 
-    public TicketResponse getTicketDetail(Long ticketId, Long userId) {
+    @Transactional(readOnly = true)
+    public TicketResponse getTicketDetail(Long ticketId, User me) {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new AppException(ErrorCode.TICKET_NOT_FOUND));
-        
-        if (!ticket.getBooking().getUser().getId().equals(userId)) {
+        if (!ticket.getBooking().getUser().getId().equals(me.getId())) {
+            audit.failure(AuditAction.ACCESS_DENIED, me, null, "TICKET", ticketId, ErrorCode.FORBIDDEN.name(), "view");
             throw new AppException(ErrorCode.FORBIDDEN);
         }
-        
         return TicketResponse.from(ticket);
     }
 
-    public com.eventqr.backend.dto.TicketVerifyResponse verifyTicket(String code, Long eventId, Long organizerId) {
+    /** Chỉ ghi log khi THẤT BẠI (quét thử thành công rất nhiều, không cần lưu). */
+    @Transactional(readOnly = true)
+    public TicketVerifyResponse verifyTicket(String code, Long eventId, User me) {
+        try {
+            return doVerify(code, eventId);
+        } catch (AppException e) {
+            audit.failure(AuditAction.TICKET_VERIFY_FAILED, me, null, "EVENT", eventId, e.getErrorCode().name(),
+                    "code=" + code);
+            throw e;
+        }
+    }
+
+    private TicketVerifyResponse doVerify(String code, Long eventId) {
         Ticket ticket = ticketRepository.findByTicketCode(code)
                 .orElseThrow(() -> new AppException(ErrorCode.TICKET_NOT_FOUND));
-                
         if (!ticket.getBooking().getEvent().getId().equals(eventId)) {
             throw new AppException(ErrorCode.TICKET_WRONG_EVENT);
         }
-        if (java.time.LocalDateTime.now().isBefore(ticket.getBooking().getEvent().getStartTime().minusHours(4))) {
+        if (LocalDateTime.now().isBefore(ticket.getBooking().getEvent().getStartTime().minusHours(4))) {
             throw new AppException(ErrorCode.CHECKIN_TOO_EARLY);
         }
-        if (ticket.getStatus() == com.eventqr.backend.entity.enums.TicketStatus.CHECKED_IN) {
+        if (ticket.getStatus() == TicketStatus.CHECKED_IN) {
             throw new AppException(ErrorCode.TICKET_ALREADY_CHECKED_IN);
         }
-        
-        return com.eventqr.backend.dto.TicketVerifyResponse.builder()
+        return TicketVerifyResponse.builder()
                 .ticketCode(ticket.getTicketCode())
                 .attendeeName(ticket.getBooking().getUser().getName())
                 .attendeeEmail(ticket.getBooking().getUser().getEmail())

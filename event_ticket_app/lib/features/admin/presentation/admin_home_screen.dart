@@ -7,6 +7,7 @@ import '../../../core/config/app_config.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/validation/validators.dart';
 import '../data/admin_repository.dart';
+import 'audit_log_tab.dart';
 import '../../events/data/models/event_response.dart';
 
 class AdminHomeScreen extends ConsumerStatefulWidget {
@@ -20,7 +21,7 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Admin Dashboard'),
@@ -37,6 +38,7 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
               Tab(text: 'Users'),
               Tab(text: 'Events'),
               Tab(text: 'Check-ins'),
+              Tab(text: 'Nhật ký'),
             ],
           ),
         ),
@@ -45,6 +47,7 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
             _UsersTab(),
             _EventsTab(),
             _CheckInsTab(),
+            AuditLogTab(),
           ],
         ),
       ),

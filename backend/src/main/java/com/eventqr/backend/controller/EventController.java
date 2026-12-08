@@ -36,7 +36,7 @@ public class EventController {
     public ResponseEntity<EventResponse> createEvent(
             @Valid @RequestBody EventRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return new ResponseEntity<>(eventService.createEvent(request, userDetails.getUser().getId()), HttpStatus.CREATED);
+        return new ResponseEntity<>(eventService.createEvent(request, userDetails.getUser()), HttpStatus.CREATED);
     }
 
     @PutMapping("/{id}")
@@ -44,14 +44,14 @@ public class EventController {
             @PathVariable Long id,
             @Valid @RequestBody EventRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(eventService.updateEvent(id, request, userDetails.getUser().getId()));
+        return ResponseEntity.ok(eventService.updateEvent(id, request, userDetails.getUser()));
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteEvent(
             @PathVariable Long id,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        eventService.deleteEvent(id, userDetails.getUser().getId(), userDetails.getUser().getRole().name());
+        eventService.deleteEvent(id, userDetails.getUser());
         return ResponseEntity.noContent().build();
     }
 }

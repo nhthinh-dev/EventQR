@@ -27,7 +27,7 @@ public class TicketController {
     public ResponseEntity<TicketResponse> getTicketDetail(
             @PathVariable Long id,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(ticketService.getTicketDetail(id, userDetails.getUser().getId()));
+        return ResponseEntity.ok(ticketService.getTicketDetail(id, userDetails.getUser()));
     }
 
     @GetMapping("/verify")
@@ -35,6 +35,6 @@ public class TicketController {
             @RequestParam String code,
             @RequestParam Long eventId,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(ticketService.verifyTicket(code, eventId, userDetails.getUser().getId()));
+        return ResponseEntity.ok(ticketService.verifyTicket(code, eventId, userDetails.getUser()));
     }
 }
