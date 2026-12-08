@@ -41,7 +41,8 @@ class OrganizerRepository {
 
   Future<Map<String, dynamic>> verifyTicket(String code, int eventId) async {
     try {
-      final response = await _dio.get('/api/tickets/verify?code=$code&eventId=$eventId');
+      final response = await _dio.get('/api/tickets/verify',
+          queryParameters: {'code': code, 'eventId': eventId});
       return response.data as Map<String, dynamic>;
     } on DioException catch (e) {
       final data = e.response?.data;
@@ -58,7 +59,8 @@ class OrganizerRepository {
         'photo': await MultipartFile.fromFile(imagePath, filename: 'photo.jpg'),
       });
       final response = await _dio.post(
-        '/api/check-ins/with-photo?ticketCode=$ticketCode&eventId=$eventId',
+        '/api/check-ins/with-photo',
+        queryParameters: {'ticketCode': ticketCode, 'eventId': eventId},
         data: formData,
       );
       return response.data as Map<String, dynamic>;

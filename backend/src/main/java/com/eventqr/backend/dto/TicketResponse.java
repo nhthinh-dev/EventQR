@@ -18,6 +18,8 @@ public class TicketResponse {
     private LocalDateTime endTime;
     private String location;
     private Integer cancelDeadlineHours;
+    /** Chỉ trả cho CHỦ VÉ (mọi endpoint dùng DTO này đều đã kiểm tra chủ sở hữu); null → app hiển thị mã tĩnh. */
+    private String qrSecret;
 
     public static TicketResponse from(Ticket ticket) {
         Event event = ticket.getBooking().getEvent();
@@ -31,6 +33,8 @@ public class TicketResponse {
                 .endTime(event.getEndTime())
                 .location(event.getLocation())
                 .cancelDeadlineHours(event.getCancelDeadlineHours())
+                .qrSecret(ticket.getBooking().getStatus() == com.eventqr.backend.entity.enums.BookingStatus.CANCELLED
+                        ? null : ticket.getQrSecret())
                 .build();
     }
 }

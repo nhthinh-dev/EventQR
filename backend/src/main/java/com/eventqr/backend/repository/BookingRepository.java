@@ -9,4 +9,6 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     long countByEventIdAndStatus(Long eventId, BookingStatus status);
     List<Booking> findByUserId(Long userId);
     List<Booking> findByEventIdAndStatus(Long eventId, BookingStatus status);
+    java.util.Optional<Booking> findByUserIdAndEventId(Long userId, Long eventId);
+    boolean existsByEventId(Long eventId);
 }

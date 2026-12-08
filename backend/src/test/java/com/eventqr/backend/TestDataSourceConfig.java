@@ -17,7 +17,7 @@ import javax.sql.DataSource;
 @TestConfiguration(proxyBeanMethods = false)
 public class TestDataSourceConfig {
 
-    static final String URL = "jdbc:h2:mem:eventqr;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+    static final String URL = "jdbc:h2:mem:eventqr;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000";
 
     @Bean
     @Primary
