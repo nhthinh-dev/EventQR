@@ -1418,6 +1418,7 @@ try {
     audit.success(AuditAction.CHECKIN_SUCCESS, me, "TICKET", ticket.getId(), "manual=" + admitted.manual());
     return ...;
 } catch (ObjectOptimisticLockingFailureException | DataIntegrityViolationException ex) {
+    // Check-in song song, HOẶC vé vừa bị hủy (hủy tăng @Version – mục 5.5): quét lại sẽ ra đúng lý do (TICKET_CANCELLED…)
     storage.deleteQuietly(photoUrl);               // không để lại ảnh mồ côi
     audit.failure(AuditAction.CHECKIN_FAILED, me, null, "TICKET", ticket.getId(), "TICKET_ALREADY_CHECKED_IN", "race");
     throw new AppException(ErrorCode.TICKET_ALREADY_CHECKED_IN);
@@ -1435,6 +1436,11 @@ Hiện tại hủy vé là **xóa cứng** ticket và booking, nên mất dấu 
 ```java
 if (!booking.getUser().getId().equals(me.getId())) throw new AppException(ErrorCode.FORBIDDEN);
 if (booking.getStatus() == BookingStatus.CANCELLED) return;
+// Khóa hàng ticket + tăng @Version cho MỌI vé (kể cả vé chưa có qr_secret – lúc đó không có gì khác ghi vào ticket):
+//  - check-in đã commit trước → refresh đọc thấy CHECKED_IN → từ chối hủy;
+//  - check-in đang chạy (đã đọc version cũ) → saveAndFlush của nó lỗi optimistic lock (mục 5.4) → không check-in được.
+// Nếu không có bước này, hủy chỉ ghi Booking còn check-in ghi Ticket: cả hai cùng commit, khách vào cửa mà ghế bị trả lại.
+entityManager.refresh(ticket, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
 if (ticket.getStatus() == TicketStatus.CHECKED_IN) throw new AppException(ErrorCode.TICKET_CANNOT_CANCEL); // trước đây gây lỗi FK → 500
 // (giữ nguyên kiểm tra hạn hủy)
 booking.setStatus(BookingStatus.CANCELLED);
@@ -1518,6 +1524,7 @@ Khi tất cả thiết bị đã dùng app có QR động, cân nhắc đặt `a
 **Kiểm tra Phase 5:** R1–R14 và thêm các ca sau.
 - Chụp màn hình QR, đợi hơn 4 phút rồi quét → `QR_EXPIRED`.
 - Nhập tay mã vé (phần `ticketCode` trong QR động) của vé đã có `qr_secret` → `QR_INVALID`.
+- Test đồng thời (vé **chưa** có `qr_secret` và vé có): một luồng hủy vé, một luồng check-in cùng lúc (`CountDownLatch`), lặp 50 lần → không bao giờ có vé vừa `CHECKED_IN` vừa thuộc booking `CANCELLED`; đúng một thao tác thành công.
 - Sửa 1 ký tự trong chuỗi QR → `QR_INVALID`.
 - Hai máy quét cùng lúc 1 vé → đúng 1 máy thành công.
 - Hủy vé rồi quét → `TICKET_CANCELLED`.
@@ -1615,7 +1622,7 @@ Test: server giả trả `302 Location: http://<cùng host>:<cổng khác>/` →
 ### 6.5 Bản release
 
 - Tạo keystore ký release riêng (`key.properties` + `.jks` đã được ignore ở Phase 0), thay `signingConfig = signingConfigs.getByName("debug")`.
-- Build có làm rối mã, **bắt buộc** truyền địa chỉ API thật: `flutter build apk --release --dart-define=API_BASE_URL=https://api.ten-mien-cua-ban.vn --obfuscate --split-debug-info=build/symbols` (thiếu `API_BASE_URL` → app release dừng ngay khi mở, xem 7.4).
+- **Chưa build bản phát hành ở Phase 6:** `AppConfig` hiện cố định `http://10.0.2.2:8080` và chỉ đọc `API_BASE_URL` từ mục 7.4, còn bản release Android chặn `http://`. Lệnh build phát hành (kèm `--obfuscate --split-debug-info`) và bước kiểm tra kết nối trên máy thật nằm ở **cuối mục 7.4**. Ở Phase 6 chỉ cần keystore + `signingConfig` sẵn sàng.
 - (Tùy chọn) đổi `applicationId` khỏi `com.example...`.
 
 **Kiểm tra Phase 6:**
@@ -1742,6 +1749,8 @@ Future<void> main() async {
 `pubspec.yaml` → `flutter: assets:` gồm `- assets/certs/dev_root_ca.pem` và `- assets/certs/dev_root_ca.der`.
 
 Chạy trên máy thật: `flutter run --dart-define=API_BASE_URL=https://<IP-LAN>:8443`.
+
+**Build bản phát hành** (sau khi backend production đã có HTTPS – 7.2): `flutter build apk --release --dart-define=API_BASE_URL=https://api.ten-mien-cua-ban.vn --obfuscate --split-debug-info=build/symbols` (thiếu `API_BASE_URL` → app dừng ngay khi mở). Kiểm tra trước khi phát hành: cài APK lên **máy thật** (không phải emulator) → đăng nhập, mở danh sách sự kiện, xem vé thành công; `adb logcat` không có lỗi TLS/kết nối.
 
 > (Tùy chọn, nâng cao) **Certificate pinning** cho production: dùng `SecurityContext(withTrustedRoots: false)` và chỉ nạp chứng chỉ gốc của CA bạn dùng (ví dụ ISRG Root X1 của Let's Encrypt). App sẽ chỉ tin đúng CA đó.
 
@@ -1910,7 +1919,40 @@ COMMIT;
 
 Ảnh check-in → thư mục `app.upload.private-dir` (URL `/api/files/checkins/<file>`), ảnh sự kiện → `<app.upload.dir>/events/` (URL `/uploads/events/<file>`). Hai đường dẫn này được tính **từ thư mục làm việc của tiến trình backend** (`./uploads` khi chạy từ `backend/` là `<repo>\backend\uploads`, chạy từ gốc repo là `<repo>\uploads`) hoặc là giá trị tùy chỉnh trong cấu hình – script nhận chúng **tường minh, dạng tuyệt đối** (`$UploadDir`, `$PrivateDir`) và dừng nếu thư mục nguồn không tồn tại; mỗi file trong DB phải có trong `$UploadDir` thì mới được cập nhật URL. **Dừng backend** trong lúc chạy và chỉ khởi động bản Phase 4 sau khi xong. Dùng **đúng database trong `DB_URL`** (`$db`). Thứ tự an toàn cho từng loại: **sao chép** (không di chuyển) → kiểm tra đủ và khớp hash (mọi lỗi đọc/chép đều dừng script) → chuẩn hóa đuôi file theo **nội dung** (`.jpg`/`.png` từ magic bytes – bản cũ giữ nguyên đuôi người dùng gửi, kể cả `.JPG`, `.jpeg` hay không đuôi, mà handler mới chỉ nhận đuôi chuẩn) → cập nhật URL **chỉ cho đúng các dòng có file đã kiểm tra**, qua **file SQL chạy bằng `source` trong một giao dịch** (một lệnh `mysql -e` chứa mọi URL sẽ vượt giới hạn 32 767 ký tự dòng lệnh Windows khi có vài trăm ảnh) → bản gốc **được giữ nguyên** (đúng tên, đuôi, vị trí cũ) cho tới hết thời gian có thể rollback; gốc `uploads/` không còn được phục vụ từ Phase 4 (mục 4.2) nên giữ lại không lộ ảnh. Dừng ở bất kỳ bước nào cũng an toàn: chạy lại script sẽ làm tiếp các dòng còn trỏ `/uploads/<file>`.
 
-**Rollback Phase 4:** dừng backend → khôi phục dump DB đã sao lưu **trước** khi chạy script → triển khai lại bản trước Phase 4. URL cũ trong DB trỏ đúng các file gốc còn nguyên chỗ cũ; bản sao trong `uploads/events/` và thư mục private có thể để đó. Chỉ xóa bản gốc (theo danh sách script ghi ra) sau khi hết thời gian rollback và đã kiểm tra R10, R12.
+**Rollback Phase 4** – chọn theo việc app **đã nhận ghi mới** (đặt vé, hủy, check-in…) sau khi chuyển hay chưa:
+
+- **Chưa mở lại cho người dùng** (backend Phase 4 mới chỉ chạy để kiểm tra R10, R12 nội bộ, không có ghi nghiệp vụ): dừng backend → khôi phục dump DB đã sao lưu **trước** khi chạy script → triển khai lại bản trước Phase 4. URL cũ trong DB trỏ đúng các file gốc còn nguyên chỗ cũ.
+- **Đã có ghi mới:** **KHÔNG** khôi phục dump (sẽ mất mọi booking/hủy/check-in từ lúc chuyển – trái nguyên tắc “không xóa dữ liệu”). Thay vào đó chạy **script đảo ngược** dưới đây rồi triển khai lại bản trước Phase 4. Bảng/cột Phase 4 thêm (`event_staff`, `schema_migrations`) giữ nguyên – bản cũ không đọc tới. Ảnh sự kiện `/uploads/events/<file>` **không cần** đổi: bản cũ phục vụ cả cây `/uploads/**`. Chỉ ảnh check-in (URL `/api/files/checkins/<file>`, file trong thư mục private) phải đưa về gốc `uploads/` và URL `/uploads/<file>` – kể cả ảnh của các check-in **mới** sau khi chuyển.
+
+```powershell
+# Đảo ngược ảnh check-in Phase 4, GIỮ mọi dữ liệu mới. Dừng backend trước; dùng lại $db, $conn, $UploadDir, $PrivateDir ở trên.
+$ErrorActionPreference = 'Stop'
+$files = mysql @conn -N -D $db -e "SELECT SUBSTRING_INDEX(photo_url,'/',-1) FROM check_ins WHERE photo_url LIKE '/api/files/checkins/%'"
+if ($LASTEXITCODE -ne 0) { throw "Không đọc được check_ins.photo_url từ database $db" }
+$files = @($files | Where-Object { $_ } | Sort-Object -Unique)
+$bad = @(); $ok = @()
+foreach ($f in $files) {                                        # 1. SAO CHÉP về gốc uploads/ + kiểm tra hash
+  if ($f -notmatch '^[A-Za-z0-9._-]+$') { $bad += "$f (tên file không hợp lệ)"; continue }
+  $src = Join-Path $PrivateDir $f; $dst = Join-Path $UploadDir $f
+  if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { $bad += "$f (không có trong $PrivateDir)"; continue }
+  Copy-Item -LiteralPath $src $dst -Force                       # trùng tên với bản gốc cũ = cùng nội dung ảnh
+  if ((Get-FileHash -LiteralPath $src).Hash -ne (Get-FileHash -LiteralPath $dst).Hash) { $bad += "$f (bản sao không khớp)"; continue }
+  $ok += $f
+}
+if ($bad.Count -gt 0) { throw "KHÔNG cập nhật DB. Lỗi: $($bad -join '; ')" }
+if ($ok.Count -gt 0) {                                          # 2. UPDATE trong MỘT giao dịch (file SQL + source)
+  $sql = New-TemporaryFile
+  [System.IO.File]::WriteAllLines($sql.FullName, [string[]](@('START TRANSACTION;') +
+      @($ok | ForEach-Object { "UPDATE check_ins SET photo_url = '/uploads/$_' WHERE photo_url = '/api/files/checkins/$_';" }) +
+      @('COMMIT;')))
+  mysql @conn -D $db -e "source $($sql.FullName -replace '\\', '/')"
+  $code = $LASTEXITCODE; Remove-Item $sql
+  if ($code -ne 0) { throw "UPDATE thất bại, đã rollback – DB vẫn trỏ /api/files/checkins/; sửa lỗi rồi chạy lại" }
+}
+"Đã đưa $($ok.Count) ảnh check-in về $UploadDir. Giờ có thể triển khai lại bản trước Phase 4."
+```
+
+Chỉ xóa bản gốc (theo danh sách script chuyển ghi ra) sau khi hết thời gian rollback và đã kiểm tra R10, R12.
 
 ```powershell
 # Một lần: lưu thông tin đăng nhập quản trị (mã hóa) để script không hỏi mật khẩu ở mỗi lệnh
