@@ -4,9 +4,12 @@ import 'package:fl_chart/fl_chart.dart';
 import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 import '../../../core/config/app_config.dart';
-import '../../../core/network/api_client.dart';
+import '../../../core/validation/validators.dart';
 import '../data/admin_repository.dart';
+import 'audit_log_tab.dart';
 import '../../events/data/models/event_response.dart';
+import '../../auth/data/auth_repository.dart';
+import '../../../core/widgets/auth_network_image.dart';
 
 class AdminHomeScreen extends ConsumerStatefulWidget {
   const AdminHomeScreen({super.key});
@@ -19,16 +22,14 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Admin Dashboard'),
           actions: [
             IconButton(
               icon: const Icon(Icons.logout),
-              onPressed: () {
-                ref.read(authStateProvider.notifier).setRole(AuthRole.guest);
-              },
+              onPressed: () => ref.read(authRepositoryProvider).logout(),
             )
           ],
           bottom: const TabBar(
@@ -36,6 +37,7 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
               Tab(text: 'Users'),
               Tab(text: 'Events'),
               Tab(text: 'Check-ins'),
+              Tab(text: 'Nhật ký'),
             ],
           ),
         ),
@@ -44,6 +46,7 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
             _UsersTab(),
             _EventsTab(),
             _CheckInsTab(),
+            AuditLogTab(),
           ],
         ),
       ),
@@ -107,10 +110,19 @@ class _UsersTabState extends ConsumerState<_UsersTab> {
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('Hủy')),
             ElevatedButton(
               onPressed: () async {
+                final error = Validators.firstError([
+                  () => Validators.name(nameCtrl.text),
+                  () => Validators.email(emailCtrl.text),
+                  () => Validators.newPassword(passCtrl.text),
+                ]);
+                if (error != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                  return;
+                }
                 try {
                   await ref.read(adminRepositoryProvider).createUser(
-                        nameCtrl.text,
-                        emailCtrl.text,
+                        nameCtrl.text.trim(),
+                        emailCtrl.text.trim(),
                         passCtrl.text,
                         selectedRole,
                       );
@@ -191,6 +203,12 @@ class _UsersTabState extends ConsumerState<_UsersTab> {
 }
 
 
+class _StaffChoices {
+  final List<Map<String, dynamic>> organizers;
+  final Set<int> assigned;
+  const _StaffChoices(this.organizers, this.assigned);
+}
+
 class _EventsTab extends ConsumerStatefulWidget {
   const _EventsTab();
   @override
@@ -228,6 +246,14 @@ class _EventsTabState extends ConsumerState<_EventsTab> {
   }
 
   
+  Future<_StaffChoices> _loadStaffChoices(int? eventId) async {
+    final repo = ref.read(adminRepositoryProvider);
+    final users = await repo.getUsers();
+    final organizers = users.where((u) => u['role'] == 'ORGANIZER').cast<Map<String, dynamic>>().toList();
+    final assigned = eventId == null ? <int>{} : await repo.getEventStaff(eventId);
+    return _StaffChoices(organizers, assigned);
+  }
+
   void _showEventDialog({EventResponse? event}) {
     final titleCtrl = TextEditingController(text: event?.title ?? '');
     final descCtrl = TextEditingController(text: event?.description ?? '');
@@ -244,6 +270,12 @@ class _EventsTabState extends ConsumerState<_EventsTab> {
     
     File? selectedImage;
     String? currentImageUrl = event?.imageUrl;
+
+    // Phân công BTC: tạo → không chọn ai = gán tất cả (không gửi field); sửa → chỉ gửi khi admin ĐỤNG vào danh
+    // sách (bỏ chọn hết → gửi [] = thu hồi toàn bộ; không gửi = giữ nguyên).
+    final staffFuture = _loadStaffChoices(event?.id);
+    Set<int>? staffIds;
+    bool staffTouched = false;
 
     Future<void> pickDateTime(BuildContext context, bool isStart) async {
       final initialDate = isStart ? selectedStart : selectedEnd;
@@ -356,6 +388,45 @@ class _EventsTabState extends ConsumerState<_EventsTab> {
                     ],
                     onChanged: (v) => statusCtrl.text = v ?? 'OPEN',
                   ),
+                  const SizedBox(height: 16),
+                  FutureBuilder<_StaffChoices>(
+                    future: staffFuture,
+                    builder: (context, snap) {
+                      if (snap.connectionState != ConnectionState.done) return const LinearProgressIndicator();
+                      if (snap.hasError) {
+                        return Text('Không tải được danh sách BTC: ${snap.error}',
+                            style: const TextStyle(color: Colors.red));
+                      }
+                      final data = snap.data!;
+                      staffIds ??= {...data.assigned};
+                      if (data.organizers.isEmpty) return const Text('Chưa có tài khoản BTC nào.');
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(event == null ? 'BTC phụ trách (để trống = tất cả BTC)' : 'BTC phụ trách',
+                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                          ...data.organizers.map((o) {
+                            final id = (o['id'] as num).toInt();
+                            return CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              value: staffIds!.contains(id),
+                              title: Text('${o['name']}'),
+                              subtitle: Text('${o['email']}'),
+                              onChanged: (v) => setStateDialog(() {
+                                staffTouched = true;
+                                if (v == true) {
+                                  staffIds!.add(id);
+                                } else {
+                                  staffIds!.remove(id);
+                                }
+                              }),
+                            );
+                          }),
+                        ],
+                      );
+                    },
+                  ),
                 ],
               ),
             ),
@@ -374,7 +445,7 @@ class _EventsTabState extends ConsumerState<_EventsTab> {
                       finalImageUrl = await ref.read(adminRepositoryProvider).uploadImage(selectedImage!);
                     }
 
-                    final req = {
+                    final Map<String, dynamic> req = {
                       'title': titleCtrl.text,
                       'description': descCtrl.text,
                       'location': locationCtrl.text,
@@ -386,6 +457,12 @@ class _EventsTabState extends ConsumerState<_EventsTab> {
                       'imageUrl': finalImageUrl.isNotEmpty ? finalImageUrl : null,
                     };
                     
+                    if (event == null) {
+                      if (staffIds != null && staffIds!.isNotEmpty) req['staffIds'] = staffIds!.toList();
+                    } else if (staffTouched && staffIds != null) {
+                      req['staffIds'] = staffIds!.toList();
+                    }
+
                     if (event == null) {
                       await ref.read(adminRepositoryProvider).createEvent(req);
                     } else {
@@ -883,7 +960,6 @@ class _EventCheckInDetailScreen extends ConsumerStatefulWidget {
 class _EventCheckInDetailScreenState extends ConsumerState<_EventCheckInDetailScreen> {
   List<dynamic> _checkIns = [];
   bool _loading = true;
-  String? _token;
   String _searchQuery = '';
 
   @override
@@ -896,7 +972,6 @@ class _EventCheckInDetailScreenState extends ConsumerState<_EventCheckInDetailSc
     setState(() => _loading = true);
     try {
       _checkIns = await ref.read(adminRepositoryProvider).getCheckInsByEvent(widget.eventId, 0, 100);
-      _token = await ref.read(tokenStorageProvider).read(); 
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {
@@ -914,12 +989,7 @@ class _EventCheckInDetailScreenState extends ConsumerState<_EventCheckInDetailSc
             mainAxisSize: MainAxisSize.min,
             children: [
               c['photoUrl'] != null
-                  ? Image.network(
-                      '${AppConfig.baseUrl}${c['photoUrl']}',
-                      headers: _token != null ? {'Authorization': 'Bearer $_token'} : null,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 100),
-                    )
+                  ? AuthNetworkImage(c['photoUrl'], fit: BoxFit.cover, errorIconSize: 100)
                   : const Icon(Icons.person, size: 100),
               const SizedBox(height: 16),
               Text('Khách hàng: ${c['attendeeName']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
@@ -977,12 +1047,7 @@ class _EventCheckInDetailScreenState extends ConsumerState<_EventCheckInDetailSc
                     return ListTile(
                       onTap: () => _showCheckInDetail(c),
                       leading: c['photoUrl'] != null 
-                          ? Image.network(
-                              '${AppConfig.baseUrl}${c['photoUrl']}',
-                              width: 50, height: 50, fit: BoxFit.cover,
-                              headers: _token != null ? {'Authorization': 'Bearer $_token'} : null,
-                              errorBuilder: (_, __, ___) => const Icon(Icons.broken_image),
-                            )
+                          ? AuthNetworkImage(c['photoUrl'], width: 50, height: 50, fit: BoxFit.cover)
                           : const Icon(Icons.person, size: 50),
                       title: Text('${c['attendeeName']} - ${c['ticketCode']}'),
                       subtitle: Text('Người check-in: ${c['checkedInBy']['name']}'),

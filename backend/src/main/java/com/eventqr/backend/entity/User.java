@@ -18,6 +18,13 @@ public class User {
     @Column private java.time.LocalDate dob;
     /** updatable=false: chỉ đổi qua UserRepository.toggleActive (tránh save() cũ hoàn tác khóa/mở khóa). */
     @Builder.Default @Column(name = "is_active", updatable = false) private Boolean isActive = true;
+    /**
+     * Phiên bản phiên đăng nhập: JWT mang claim "tv"; tăng giá trị này ⇒ mọi token cũ mất hiệu lực (đăng xuất,
+     * khóa/mở khóa, đổi mật khẩu). updatable=false: chỉ đổi qua UserRepository.bumpTokenVersion / updatePassword.
+     */
+    @Builder.Default
+    @Column(name = "token_version", nullable = false, columnDefinition = "int not null default 0", updatable = false)
+    private Integer tokenVersion = 0;
     @Column(name = "created_at", nullable = false, updatable = false) private LocalDateTime createdAt;
     @PrePersist protected void onCreate() { if (createdAt == null) createdAt = LocalDateTime.now(); }
 }

@@ -52,6 +52,16 @@ class AdminRepository {
     }
   }
 
+  /// Id các organizer được giao sự kiện (form sửa điền sẵn).
+  Future<Set<int>> getEventStaff(int eventId) async {
+    try {
+      final response = await _dio.get('/api/admin/events/$eventId/staff');
+      return (response.data as List).map((e) => (e as num).toInt()).toSet();
+    } on DioException catch (e) {
+      throw AppException.fromDio(e);
+    }
+  }
+
   Future<void> createEvent(Map<String, dynamic> request) async {
     try {
       await _dio.post('/api/events', data: request);
@@ -119,6 +129,20 @@ class AdminRepository {
   Future<void> toggleUserLock(int id) async {
     try {
       await _dio.post('/api/admin/users/$id/toggle-lock');
+    } on DioException catch (e) {
+      throw AppException.fromDio(e);
+    }
+  }
+
+  /// Nhật ký truy vết (chỉ ADMIN). Trả về PageResponse dạng Map: content, page, size, totalPages, last.
+  Future<Map<String, dynamic>> getAuditLogs({String? action, int page = 0, int size = 30}) async {
+    try {
+      final response = await _dio.get('/api/admin/audit-logs', queryParameters: {
+        if (action != null) 'action': action,
+        'page': page,
+        'size': size,
+      });
+      return response.data as Map<String, dynamic>;
     } on DioException catch (e) {
       throw AppException.fromDio(e);
     }

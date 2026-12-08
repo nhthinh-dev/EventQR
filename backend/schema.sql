@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
   phone VARCHAR(20) NULL,
   dob DATE NULL,
   is_active BIT(1) NULL DEFAULT b'1',
+  token_version INT NOT NULL DEFAULT 0,   -- Phase 3: claim "tv" của JWT; tăng ⇒ thu hồi mọi phiên
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 );
 
@@ -79,5 +80,43 @@ CREATE TABLE IF NOT EXISTS check_ins (
   checked_in_by BIGINT NOT NULL,
   photo_url VARCHAR(500) NULL,
   CONSTRAINT fk_checkins_ticket FOREIGN KEY (ticket_id) REFERENCES tickets(id),
-  CONSTRAINT fk_checkins_by FOREIGN KEY (checked_in_by) REFERENCES users(id)
+  CONSTRAINT fk_checkins_by FOREIGN KEY (checked_in_by) REFERENCES users(id),
+  INDEX idx_checkins_photo_url (photo_url)
 );
+
+-- 6. Nhật ký truy vết (Phase 2). action là VARCHAR (không phải ENUM) để thêm hành động mới không cần ALTER.
+--    Không có khóa ngoại: log phải còn nguyên kể cả khi đối tượng liên quan bị xóa.
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  action VARCHAR(40) NOT NULL,
+  result VARCHAR(10) NOT NULL,
+  actor_id BIGINT NULL,
+  actor_email VARCHAR(150) NULL,
+  target_type VARCHAR(30) NULL,
+  target_id BIGINT NULL,
+  error_code VARCHAR(50) NULL,
+  details VARCHAR(1000) NULL,
+  ip VARCHAR(45) NULL,
+  user_agent VARCHAR(255) NULL,
+  created_at DATETIME(6) NOT NULL,
+  INDEX idx_audit_action_time (action, created_at),
+  INDEX idx_audit_actor (actor_id),
+  INDEX idx_audit_target (target_type, target_id)
+);
+
+-- 7. Phân công organizer theo sự kiện (Phase 4): organizer chỉ thao tác sự kiện có dòng ở đây.
+CREATE TABLE IF NOT EXISTS event_staff (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  event_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  CONSTRAINT uq_event_staff UNIQUE (event_id, user_id),
+  CONSTRAINT fk_event_staff_event FOREIGN KEY (event_id) REFERENCES events(id),
+  CONSTRAINT fk_event_staff_user  FOREIGN KEY (user_id)  REFERENCES users(id)
+);
+
+-- Đánh dấu các bước dữ liệu chỉ chạy một lần (script nâng cấp). Cài mới: không có dữ liệu cũ cần gán.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  id VARCHAR(100) PRIMARY KEY,
+  applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+);
+INSERT IGNORE INTO schema_migrations (id) VALUES ('phase4-event-staff-backfill');

@@ -72,8 +72,9 @@ class PasswordRotationSessionTest extends RegressionTestSupport {
         mvc.perform(auth(post("/api/admin/users/" + fresh.getId() + "/toggle-lock"), adminToken()))
                 .andExpect(status().isNoContent());
         assertThat(userRepository.findByEmail(email).orElseThrow().getIsActive()).isTrue();
+        // Phase 1: user không tồn tại → 404 USER_NOT_FOUND (trước đây VALIDATION_ERROR 400)
         mvc.perform(auth(post("/api/admin/users/999999/toggle-lock"), adminToken()))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -83,7 +84,8 @@ class PasswordRotationSessionTest extends RegressionTestSupport {
         String legacy = Jwts.builder().subject("a@test.vn")
                 .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60_000L))
                 .signWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8))).compact();
-        assertThat(jwtUtil.validateToken(legacy)).isTrue();
+        // Phase 3: token không có issuer "eventqr-api" (phát hành trước khi siết) bị từ chối hoàn toàn
+        assertThat(jwtUtil.validateToken(legacy)).isFalse();
         assertThat(jwtUtil.isPasswordStampValid(legacy, "$2a$10$anyhash")).isFalse();
     }
 }

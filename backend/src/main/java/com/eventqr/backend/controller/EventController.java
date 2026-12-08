@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,25 +34,28 @@ public class EventController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<EventResponse> createEvent(
             @Valid @RequestBody EventRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return new ResponseEntity<>(eventService.createEvent(request, userDetails.getUser().getId()), HttpStatus.CREATED);
+        return new ResponseEntity<>(eventService.createEvent(request, userDetails.getUser()), HttpStatus.CREATED);
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<EventResponse> updateEvent(
             @PathVariable Long id,
             @Valid @RequestBody EventRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(eventService.updateEvent(id, request, userDetails.getUser().getId()));
+        return ResponseEntity.ok(eventService.updateEvent(id, request, userDetails.getUser()));
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Void> deleteEvent(
             @PathVariable Long id,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        eventService.deleteEvent(id, userDetails.getUser().getId(), userDetails.getUser().getRole().name());
+        eventService.deleteEvent(id, userDetails.getUser());
         return ResponseEntity.noContent().build();
     }
 }

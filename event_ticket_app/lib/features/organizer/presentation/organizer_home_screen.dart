@@ -2,9 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
-import '../../../core/network/api_client.dart';
-import '../../../core/storage/token_storage.dart';
 import '../data/organizer_repository.dart';
+import '../../auth/data/auth_repository.dart';
 
 class OrganizerHomeScreen extends ConsumerWidget {
   const OrganizerHomeScreen({super.key});
@@ -27,10 +26,7 @@ class OrganizerHomeScreen extends ConsumerWidget {
           ),
           IconButton(
             icon: const Icon(Icons.logout),
-            onPressed: () async {
-              await ref.read(tokenStorageProvider).clear();
-              ref.read(authStateProvider.notifier).setRole(AuthRole.guest);
-            },
+            onPressed: () => ref.read(authRepositoryProvider).logout(),
           )
         ],
       ),

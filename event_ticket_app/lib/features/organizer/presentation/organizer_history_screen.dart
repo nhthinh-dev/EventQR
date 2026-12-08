@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../core/config/app_config.dart';
-import '../../../core/network/api_client.dart';
 import '../data/organizer_repository.dart';
+import '../../../core/widgets/auth_network_image.dart';
 
 class OrganizerHistoryScreen extends ConsumerStatefulWidget {
   const OrganizerHistoryScreen({super.key});
@@ -12,23 +11,6 @@ class OrganizerHistoryScreen extends ConsumerStatefulWidget {
 }
 
 class _OrganizerHistoryScreenState extends ConsumerState<OrganizerHistoryScreen> {
-  String? _token;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadToken();
-  }
-
-  Future<void> _loadToken() async {
-    final token = await ref.read(tokenStorageProvider).read();
-    if (mounted) {
-      setState(() {
-        _token = token;
-      });
-    }
-  }
-
   void _showCheckInDetail(Map<String, dynamic> c) {
     showDialog(
       context: context,
@@ -39,12 +21,7 @@ class _OrganizerHistoryScreenState extends ConsumerState<OrganizerHistoryScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               c['photoUrl'] != null
-                  ? Image.network(
-                      '${AppConfig.baseUrl}${c['photoUrl']}',
-                      headers: _token != null ? {'Authorization': 'Bearer $_token'} : null,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 100),
-                    )
+                  ? AuthNetworkImage(c['photoUrl'], fit: BoxFit.cover, errorIconSize: 100)
                   : const Icon(Icons.person, size: 100),
               const SizedBox(height: 16),
               Text('Khách: ${c['attendeeName']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
@@ -87,14 +64,7 @@ class _OrganizerHistoryScreenState extends ConsumerState<OrganizerHistoryScreen>
                   leading: c['photoUrl'] != null
                       ? ClipRRect(
                           borderRadius: BorderRadius.circular(4),
-                          child: Image.network(
-                            '${AppConfig.baseUrl}${c['photoUrl']}',
-                            width: 50,
-                            height: 50,
-                            fit: BoxFit.cover,
-                            headers: _token != null ? {'Authorization': 'Bearer $_token'} : null,
-                            errorBuilder: (_, __, ___) => const Icon(Icons.broken_image),
-                          ),
+                          child: AuthNetworkImage(c['photoUrl'], width: 50, height: 50, fit: BoxFit.cover),
                         )
                       : const Icon(Icons.person, size: 50),
                   title: Text('${c['attendeeName']} - ${c['ticketCode']}', style: const TextStyle(fontWeight: FontWeight.bold)),

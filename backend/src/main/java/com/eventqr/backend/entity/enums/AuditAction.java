@@ -1,0 +1,10 @@
+package com.eventqr.backend.entity.enums;
+
+/** Các hành động được ghi nhật ký truy vết (bảng audit_logs + logs/audit.log). */
+public enum AuditAction {
+    LOGIN_SUCCESS, LOGIN_FAILED, LOGIN_LOCKED, LOGIN_RATE_LIMITED, LOGOUT, REGISTER, PASSWORD_CHANGED,
+    BOOKING_CREATED, BOOKING_FAILED, BOOKING_CANCELLED,
+    TICKET_VERIFY_FAILED, CHECKIN_SUCCESS, CHECKIN_FAILED,
+    USER_CREATED, USER_LOCK_TOGGLED, EVENT_CREATED, EVENT_UPDATED, EVENT_DELETED,
+    ACCESS_DENIED
+}

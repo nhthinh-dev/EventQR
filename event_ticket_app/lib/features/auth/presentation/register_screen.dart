@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../data/auth_repository.dart';
 import '../../../core/errors/app_exception.dart';
+import '../../../core/validation/validators.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
@@ -35,6 +36,18 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   }
 
   Future<void> _handleRegister() async {
+    final error = Validators.firstError([
+      () => Validators.name(_nameCtrl.text),
+      () => Validators.email(_emailCtrl.text),
+      () => Validators.phone(_phoneCtrl.text),
+      () => Validators.newPassword(_passCtrl.text),
+    ]);
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error), backgroundColor: Colors.red),
+      );
+      return;
+    }
     if (_selectedDate == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Vui lòng chọn ngày sinh'), backgroundColor: Colors.red),
@@ -46,10 +59,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     try {
       final dobStr = DateFormat('yyyy-MM-dd').format(_selectedDate!);
       await ref.read(authRepositoryProvider).register(
-            _nameCtrl.text,
-            _emailCtrl.text,
+            _nameCtrl.text.trim(),
+            _emailCtrl.text.trim(),
             _passCtrl.text,
-            _phoneCtrl.text,
+            _phoneCtrl.text.trim(),
             dobStr
           );
           
@@ -131,6 +144,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
               controller: _passCtrl,
               decoration: const InputDecoration(
                 labelText: 'Mật khẩu',
+                helperText: '8–72 ký tự, gồm cả chữ và số',
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.lock),
               ),

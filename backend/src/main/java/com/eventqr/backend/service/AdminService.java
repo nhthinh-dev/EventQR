@@ -1,158 +1,131 @@
 package com.eventqr.backend.service;
 
+import com.eventqr.backend.dto.AuditLogResponse;
 import com.eventqr.backend.dto.CheckInHistoryResponse;
 import com.eventqr.backend.dto.PageResponse;
 import com.eventqr.backend.dto.UserAdminResponse;
 import com.eventqr.backend.dto.UserCreateRequest;
-import com.eventqr.backend.entity.CheckIn;
+import com.eventqr.backend.entity.Event;
 import com.eventqr.backend.entity.User;
+import com.eventqr.backend.entity.enums.AuditAction;
 import com.eventqr.backend.entity.enums.Role;
 import com.eventqr.backend.exception.AppException;
 import com.eventqr.backend.exception.ErrorCode;
+import com.eventqr.backend.repository.AuditLogRepository;
 import com.eventqr.backend.repository.CheckInRepository;
+import com.eventqr.backend.repository.EventRepository;
 import com.eventqr.backend.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
 public class AdminService {
     private final UserRepository userRepository;
     private final CheckInRepository checkInRepository;
-    private final com.eventqr.backend.repository.EventRepository eventRepository;
+    private final EventRepository eventRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService audit;
+    private final AuditLogRepository auditLogRepository;
 
     public List<UserAdminResponse> getAllUsers() {
-        return userRepository.findAll().stream()
-                .map(u -> UserAdminResponse.builder()
-                        .id(u.getId())
-                        .name(u.getName())
-                        .email(u.getEmail())
-                        .phone(u.getPhone())
-                        .dob(u.getDob())
-                        .role(u.getRole().name()).isActive(u.getIsActive())
-                        .createdAt(u.getCreatedAt())
-                        .build())
-                .collect(Collectors.toList());
+        return userRepository.findAll().stream().map(AdminService::toResponse).toList();
     }
 
-    public UserAdminResponse createUser(UserCreateRequest req) {
-        if (userRepository.findByEmail(req.getEmail()).isPresent()) {
+    private static UserAdminResponse toResponse(User u) {
+        return UserAdminResponse.builder()
+                .id(u.getId())
+                .name(u.getName())
+                .email(u.getEmail())
+                .phone(u.getPhone())
+                .dob(u.getDob())
+                .role(u.getRole().name())
+                .isActive(u.getIsActive())
+                .createdAt(u.getCreatedAt())
+                .build();
+    }
+
+    @Transactional
+    public UserAdminResponse createUser(UserCreateRequest req, User admin) {
+        String email = AuthService.normalizeEmail(req.getEmail());
+        if (userRepository.findByEmail(email).isPresent()) {
             throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
         }
-
         Role role;
         try {
             role = Role.valueOf(req.getRole());
-        } catch (IllegalArgumentException e) {
-            throw new RuntimeException("INVALID_ROLE");
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new AppException(ErrorCode.INVALID_ROLE);
         }
-
         if (role != Role.USER && role != Role.ORGANIZER) {
-            throw new RuntimeException("INVALID_ROLE");
+            throw new AppException(ErrorCode.INVALID_ROLE);
         }
+        PasswordPolicy.validateNew(req.getPassword());
 
-        User user = User.builder()
-                .name(req.getName())
-                .email(req.getEmail())
+        User user = userRepository.save(User.builder()
+                .name(req.getName().trim())
+                .email(email)
                 .password(passwordEncoder.encode(req.getPassword()))
                 .role(role)
-                .build();
-
-        user = userRepository.save(user);
-
-        return UserAdminResponse.builder()
-                .id(user.getId())
-                .name(user.getName())
-                .email(user.getEmail())
-                .role(user.getRole().name()).isActive(user.getIsActive())
-                .createdAt(user.getCreatedAt())
-                .build();
+                .build());
+        audit.success(AuditAction.USER_CREATED, admin, "USER", user.getId(), "role=" + role);
+        return toResponse(user);
     }
 
+    @Transactional(readOnly = true)
     public PageResponse<CheckInHistoryResponse> getAllCheckIns(int page, int size) {
-        Page<CheckIn> checkInPage = checkInRepository.findAllByOrderByCheckedInAtDesc(PageRequest.of(page, size));
-        
-        List<CheckInHistoryResponse> content = checkInPage.getContent().stream()
-                .map(ci -> CheckInHistoryResponse.builder()
-                        .checkInId(ci.getId())
-                        .ticketCode(ci.getTicket().getTicketCode())
-                        .attendeeName(ci.getTicket().getBooking().getUser().getName())
-                        .attendeeEmail(ci.getTicket().getBooking().getUser().getEmail())
-                        .attendeePhone(ci.getTicket().getBooking().getUser().getPhone())
-                        .attendeeDob(ci.getTicket().getBooking().getUser().getDob())
-                        .eventTitle(ci.getTicket().getBooking().getEvent().getTitle())
-                        .checkedInAt(ci.getCheckedInAt())
-                        .photoUrl(ci.getPhotoUrl())
-                        .checkedInBy(CheckInHistoryResponse.CheckedInByDto.builder()
-                                .id(ci.getCheckedInBy().getId())
-                                .name(ci.getCheckedInBy().getName())
-                                .email(ci.getCheckedInBy().getEmail())
-                                .build())
-                        .build())
-                .collect(Collectors.toList());
-                
-        return PageResponse.<CheckInHistoryResponse>builder()
-                .content(content)
-                .page(checkInPage.getNumber())
-                .size(checkInPage.getSize())
-                .totalPages(checkInPage.getTotalPages())
-                .last(checkInPage.isLast())
-                .build();
+        return Pages.toResponse(checkInRepository.findAllByOrderByCheckedInAtDesc(Pages.of(page, size)),
+                CheckInHistoryResponse::from);
     }
 
-        public java.util.List<java.util.Map<String, Object>> getEventsCheckInSummary() {
-        java.util.List<com.eventqr.backend.entity.Event> events = eventRepository.findAll(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "id"));
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> getEventsCheckInSummary() {
+        List<Event> events = eventRepository.findAll(Sort.by(Sort.Direction.DESC, "id"));
         return events.stream().map(event -> {
-            long checkInCount = checkInRepository.countByTicketBookingEventId(event.getId());
-            java.util.Map<String, Object> map = new java.util.HashMap<>();
+            Map<String, Object> map = new HashMap<>();
             map.put("id", event.getId());
             map.put("title", event.getTitle());
             map.put("imageUrl", event.getImageUrl());
-            map.put("checkInCount", checkInCount);
+            map.put("checkInCount", checkInRepository.countByTicketBookingEventId(event.getId()));
             return map;
-        }).collect(java.util.stream.Collectors.toList());
+        }).toList();
     }
 
-    public com.eventqr.backend.dto.PageResponse<com.eventqr.backend.dto.CheckInHistoryResponse> getCheckInsByEvent(Long eventId, int page, int size) {
-        org.springframework.data.domain.Page<com.eventqr.backend.entity.CheckIn> checkInPage = checkInRepository.findByTicketBookingEventIdOrderByCheckedInAtDesc(eventId, org.springframework.data.domain.PageRequest.of(page, size));
-        java.util.List<com.eventqr.backend.dto.CheckInHistoryResponse> content = checkInPage.getContent().stream()
-                .map(ci -> com.eventqr.backend.dto.CheckInHistoryResponse.builder()
-                        .checkInId(ci.getId())
-                        .ticketCode(ci.getTicket().getTicketCode())
-                        .attendeeName(ci.getTicket().getBooking().getUser().getName())
-                        .attendeeEmail(ci.getTicket().getBooking().getUser().getEmail())
-                        .attendeePhone(ci.getTicket().getBooking().getUser().getPhone())
-                        .attendeeDob(ci.getTicket().getBooking().getUser().getDob())
-                        .eventTitle(ci.getTicket().getBooking().getEvent().getTitle())
-                        .checkedInAt(ci.getCheckedInAt())
-                        .photoUrl(ci.getPhotoUrl())
-                        .checkedInBy(com.eventqr.backend.dto.CheckInHistoryResponse.CheckedInByDto.builder()
-                                .id(ci.getCheckedInBy().getId())
-                                .name(ci.getCheckedInBy().getName())
-                                .email(ci.getCheckedInBy().getEmail())
-                                .build())
-                        .build())
-                .collect(java.util.stream.Collectors.toList());
-        return com.eventqr.backend.dto.PageResponse.<com.eventqr.backend.dto.CheckInHistoryResponse>builder()
-                .content(content)
-                .page(checkInPage.getNumber())
-                .size(checkInPage.getSize())
-                .totalPages(checkInPage.getTotalPages())
-                .last(checkInPage.isLast())
-                .build();
+    @Transactional(readOnly = true)
+    public PageResponse<CheckInHistoryResponse> getCheckInsByEvent(Long eventId, int page, int size) {
+        return Pages.toResponse(
+                checkInRepository.findByTicketBookingEventIdOrderByCheckedInAtDesc(eventId, Pages.of(page, size)),
+                CheckInHistoryResponse::from);
     }
 
-    public void toggleUserLock(Long id) {
+    /**
+     * Khóa và thu hồi phiên trong MỘT giao dịch: nếu khóa đã commit mà bước tăng token_version lỗi, token cũ sẽ
+     * dùng lại được ngay khi tài khoản được mở khóa. Tăng ở CẢ khóa lẫn mở khóa: token phát hành trước lần khóa
+     * không bao giờ sống lại (mở khóa xong user chỉ cần đăng nhập lại).
+     */
+    @Transactional
+    public void toggleUserLock(Long id, User admin) {
         // Cập nhật đúng cột is_active, nguyên tử trong DB (không đọc-sửa-ghi cả entity)
         if (userRepository.toggleActive(id) == 0) {
-            throw new AppException(ErrorCode.VALIDATION_ERROR);
+            throw new AppException(ErrorCode.USER_NOT_FOUND);
         }
+        userRepository.bumpTokenVersion(id);
+        audit.success(AuditAction.USER_LOCK_TOGGLED, admin, "USER", id, null);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<AuditLogResponse> getAuditLogs(AuditAction action, int page, int size) {
+        Pageable p = Pages.of(page, size);
+        return Pages.toResponse(action == null
+                ? auditLogRepository.findAllByOrderByCreatedAtDescIdDesc(p)
+                : auditLogRepository.findByActionOrderByCreatedAtDescIdDesc(action, p), AuditLogResponse::from);
     }
 }
