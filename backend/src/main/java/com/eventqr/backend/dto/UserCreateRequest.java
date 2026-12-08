@@ -18,6 +18,11 @@ public class UserCreateRequest {
     @Size(max = 150, message = "Email không vượt quá 150 ký tự")
     private String email;
 
+    /** Bỏ khoảng trắng đầu/cuối TRƯỚC khi kiểm tra @Email (bàn phím điện thoại hay thêm dấu cách cuối). */
+    public void setEmail(String email) {
+        this.email = email == null ? null : email.trim();
+    }
+
     @NotBlank(message = "Mật khẩu không được để trống")
     @Pattern(regexp = PasswordPolicy.REGEX, message = PasswordPolicy.MESSAGE)
     private String password;

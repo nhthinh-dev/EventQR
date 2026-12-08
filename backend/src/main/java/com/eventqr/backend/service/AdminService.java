@@ -55,7 +55,8 @@ public class AdminService {
 
     @Transactional
     public UserAdminResponse createUser(UserCreateRequest req, User admin) {
-        if (userRepository.findByEmail(req.getEmail()).isPresent()) {
+        String email = AuthService.normalizeEmail(req.getEmail());
+        if (userRepository.findByEmail(email).isPresent()) {
             throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
         }
         Role role;
@@ -71,7 +72,7 @@ public class AdminService {
 
         User user = userRepository.save(User.builder()
                 .name(req.getName().trim())
-                .email(req.getEmail())
+                .email(email)
                 .password(passwordEncoder.encode(req.getPassword()))
                 .role(role)
                 .build());
@@ -105,11 +106,18 @@ public class AdminService {
                 CheckInHistoryResponse::from);
     }
 
+    /**
+     * Khóa và thu hồi phiên trong MỘT giao dịch: nếu khóa đã commit mà bước tăng token_version lỗi, token cũ sẽ
+     * dùng lại được ngay khi tài khoản được mở khóa. Tăng ở CẢ khóa lẫn mở khóa: token phát hành trước lần khóa
+     * không bao giờ sống lại (mở khóa xong user chỉ cần đăng nhập lại).
+     */
+    @Transactional
     public void toggleUserLock(Long id, User admin) {
         // Cập nhật đúng cột is_active, nguyên tử trong DB (không đọc-sửa-ghi cả entity)
         if (userRepository.toggleActive(id) == 0) {
             throw new AppException(ErrorCode.USER_NOT_FOUND);
         }
+        userRepository.bumpTokenVersion(id);
         audit.success(AuditAction.USER_LOCK_TOGGLED, admin, "USER", id, null);
     }
 

@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
   phone VARCHAR(20) NULL,
   dob DATE NULL,
   is_active BIT(1) NULL DEFAULT b'1',
+  token_version INT NOT NULL DEFAULT 0,   -- Phase 3: claim "tv" của JWT; tăng ⇒ thu hồi mọi phiên
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 );
 

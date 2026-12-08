@@ -84,7 +84,8 @@ class PasswordRotationSessionTest extends RegressionTestSupport {
         String legacy = Jwts.builder().subject("a@test.vn")
                 .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60_000L))
                 .signWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8))).compact();
-        assertThat(jwtUtil.validateToken(legacy)).isTrue();
+        // Phase 3: token không có issuer "eventqr-api" (phát hành trước khi siết) bị từ chối hoàn toàn
+        assertThat(jwtUtil.validateToken(legacy)).isFalse();
         assertThat(jwtUtil.isPasswordStampValid(legacy, "$2a$10$anyhash")).isFalse();
     }
 }

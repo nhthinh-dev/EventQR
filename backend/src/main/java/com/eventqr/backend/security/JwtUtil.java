@@ -41,6 +41,10 @@ public class JwtUtil {
 
     /** Claim chứa dấu vân tay mật khẩu: đổi/xoay mật khẩu ⇒ mọi token phát hành trước đó mất hiệu lực. */
     static final String PASSWORD_STAMP_CLAIM = "pst";
+    /** Claim phiên bản phiên (users.token_version): đăng xuất / khóa / đổi mật khẩu ⇒ token cũ mất hiệu lực. */
+    static final String TOKEN_VERSION_CLAIM = "tv";
+    /** Token chỉ hợp lệ khi do chính API này phát hành. */
+    static final String ISSUER = "eventqr-api";
 
     private final SecretKey signingKey;
     /** Parser bất biến, dùng lại cho mọi request. */
@@ -75,7 +79,7 @@ public class JwtUtil {
                     + " (1 phút).");
         }
         this.signingKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
-        this.parser = Jwts.parser().verifyWith(signingKey).build();
+        this.parser = Jwts.parser().verifyWith(signingKey).requireIssuer(ISSUER).build();
         this.jwtExpirationMs = jwtExpirationMs;
     }
 
@@ -93,11 +97,14 @@ public class JwtUtil {
     }
 
     public String generateToken(CustomUserDetails userDetails) {
+        Integer tv = userDetails.getUser().getTokenVersion();
         return Jwts.builder()
+                .issuer(ISSUER)
                 .subject(userDetails.getUsername())
                 .claim("userId", userDetails.getUser().getId())
                 .claim("role", userDetails.getUser().getRole().name())
                 .claim(PASSWORD_STAMP_CLAIM, passwordStamp(userDetails.getPassword()))
+                .claim(TOKEN_VERSION_CLAIM, tv == null ? 0 : tv)
                 .issuedAt(new Date())
                 .expiration(new Date((new Date()).getTime() + jwtExpirationMs))
                 .signWith(getSigningKey())
@@ -133,6 +140,15 @@ public class JwtUtil {
         return stamp instanceof String s
                 && MessageDigest.isEqual(s.getBytes(StandardCharsets.UTF_8),
                 passwordStamp(currentPasswordHash).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Token phải mang claim "tv" trùng token_version hiện tại (thiếu claim → token cũ trước Phase 3 → từ chối). */
+    public boolean isTokenVersionValid(Claims verifiedClaims, Integer currentTokenVersion) {
+        if (verifiedClaims == null || currentTokenVersion == null) {
+            return false;
+        }
+        Object tv = verifiedClaims.get(TOKEN_VERSION_CLAIM);
+        return tv instanceof Number n && n.longValue() == currentTokenVersion.longValue();
     }
 
     /** Tiện cho test/công cụ: xác minh token rồi kiểm tra dấu vân tay. */

@@ -9,6 +9,7 @@ import '../../../core/validation/validators.dart';
 import '../data/admin_repository.dart';
 import 'audit_log_tab.dart';
 import '../../events/data/models/event_response.dart';
+import '../../auth/data/auth_repository.dart';
 
 class AdminHomeScreen extends ConsumerStatefulWidget {
   const AdminHomeScreen({super.key});
@@ -28,9 +29,7 @@ class _AdminHomeScreenState extends ConsumerState<AdminHomeScreen> {
           actions: [
             IconButton(
               icon: const Icon(Icons.logout),
-              onPressed: () {
-                ref.read(authStateProvider.notifier).setRole(AuthRole.guest);
-              },
+              onPressed: () => ref.read(authRepositoryProvider).logout(),
             )
           ],
           bottom: const TabBar(

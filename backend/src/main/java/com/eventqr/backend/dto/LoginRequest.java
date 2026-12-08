@@ -12,6 +12,11 @@ public class LoginRequest {
     @Size(max = 150, message = "Email không vượt quá 150 ký tự")
     private String email;
 
+    /** Bỏ khoảng trắng đầu/cuối TRƯỚC khi kiểm tra @Email (bàn phím điện thoại hay thêm dấu cách cuối). */
+    public void setEmail(String email) {
+        this.email = email == null ? null : email.trim();
+    }
+
     /**
      * Chỉ giới hạn độ dài để chặn body quá lớn – KHÔNG áp chính sách mật khẩu mới ở đây: tài khoản cũ có thể đang
      * dùng mật khẩu theo quy tắc cũ và vẫn phải đăng nhập được.

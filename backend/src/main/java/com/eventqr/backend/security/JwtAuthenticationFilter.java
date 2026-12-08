@@ -1,5 +1,6 @@
 package com.eventqr.backend.security;
 
+import com.eventqr.backend.entity.User;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -8,7 +9,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -16,6 +16,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 
+/**
+ * Xác thực Bearer JWT ở MỌI request, đối chiếu với trạng thái HIỆN TẠI trong DB:
+ * tài khoản bị khóa, mật khẩu đã đổi/xoay (claim "pst") hoặc phiên đã bị thu hồi (claim "tv") → không xác thực,
+ * request đi tiếp như ẩn danh và nhận 401 ở endpoint cần đăng nhập.
+ */
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -27,23 +32,24 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         try {
             String jwt = parseJwt(request);
-            // Xác minh chữ ký + hạn đúng MỘT lần; subject và dấu vân tay mật khẩu đọc từ cùng claims
+            // Xác minh chữ ký + hạn + issuer đúng MỘT lần; mọi claim đọc từ cùng kết quả
             Claims claims = jwt == null ? null : jwtUtil.parseVerifiedClaims(jwt);
-            if (claims != null) {
-                UserDetails userDetails = userDetailsService.loadUserByUsername(claims.getSubject());
-                // Chỉ xác thực khi token được phát hành cho đúng mật khẩu hiện tại; mật khẩu đã đổi/xoay
-                // → bỏ qua token (request coi như chưa đăng nhập). Không gọi filterChain trong khối try này.
-                if (jwtUtil.isPasswordStampValid(claims, userDetails.getPassword())) {
+            if (claims != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                CustomUserDetails details = (CustomUserDetails) userDetailsService.loadUserByUsername(claims.getSubject());
+                User u = details.getUser();
+                if (!Boolean.FALSE.equals(u.getIsActive())
+                        && jwtUtil.isPasswordStampValid(claims, u.getPassword())
+                        && jwtUtil.isTokenVersionValid(claims, u.getTokenVersion())) {
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
-                            userDetails, null, userDetails.getAuthorities());
+                            details, null, details.getAuthorities());
                     authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
             }
         } catch (Exception e) {
-            logger.error("Cannot set user authentication: {}", e);
+            logger.debug("Bỏ qua token không hợp lệ", e);
         }
-        filterChain.doFilter(request, response);
+        filterChain.doFilter(request, response);   // gọi đúng một lần, ngoài khối try
     }
 
     private String parseJwt(HttpServletRequest request) {
