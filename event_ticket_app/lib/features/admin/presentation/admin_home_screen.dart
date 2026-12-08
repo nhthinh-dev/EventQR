@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/validation/validators.dart';
 import '../data/admin_repository.dart';
 import '../../events/data/models/event_response.dart';
 
@@ -107,10 +108,19 @@ class _UsersTabState extends ConsumerState<_UsersTab> {
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('Hủy')),
             ElevatedButton(
               onPressed: () async {
+                final error = Validators.firstError([
+                  () => Validators.name(nameCtrl.text),
+                  () => Validators.email(emailCtrl.text),
+                  () => Validators.newPassword(passCtrl.text),
+                ]);
+                if (error != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                  return;
+                }
                 try {
                   await ref.read(adminRepositoryProvider).createUser(
-                        nameCtrl.text,
-                        emailCtrl.text,
+                        nameCtrl.text.trim(),
+                        emailCtrl.text.trim(),
                         passCtrl.text,
                         selectedRole,
                       );

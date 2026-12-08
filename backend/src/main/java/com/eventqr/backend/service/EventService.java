@@ -14,7 +14,6 @@ import com.eventqr.backend.repository.EventRepository;
 import com.eventqr.backend.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,9 +27,10 @@ public class EventService {
     private final BookingRepository bookingRepository;
     private final UserRepository userRepository;
 
+    @Transactional(readOnly = true)
     public PageResponse<EventResponse> getOpenEvents(int page, int size, boolean upcoming) {
         Page<Event> eventPage;
-        org.springframework.data.domain.Pageable pageable = PageRequest.of(page, size, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "id"));
+        org.springframework.data.domain.Pageable pageable = Pages.of(page, size, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "id"));
         
         if (upcoming) {
             eventPage = eventRepository.findByStartTimeAfter(java.time.LocalDateTime.now(), pageable);
@@ -51,6 +51,7 @@ public class EventService {
                 .build();
     }
 
+    @Transactional(readOnly = true)
     public EventResponse getEventDetail(Long id) {
         Event event = eventRepository.findById(id).orElseThrow(() -> new AppException(ErrorCode.EVENT_NOT_FOUND));
         long taken = bookingRepository.countByEventIdAndStatus(id, BookingStatus.CONFIRMED);
@@ -80,6 +81,19 @@ public class EventService {
         }
     }
 
+    /** Ảnh nội bộ không được chứa ".." (chống path traversal khi phục vụ tệp). */
+    private static String validImageUrl(String imageUrl) {
+        if (imageUrl != null && imageUrl.contains("..")) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR);
+        }
+        return imageUrl;
+    }
+
+    /** DTO đã kiểm tra OPEN|CLOSED (không phân biệt hoa/thường); null → giữ mặc định. */
+    private static EventStatus parseStatus(String status, EventStatus fallback) {
+        return status == null || status.isBlank() ? fallback : EventStatus.valueOf(status.trim().toUpperCase(java.util.Locale.ROOT));
+    }
+
     @Transactional
     public EventResponse createEvent(EventRequest request, Long organizerId) {
         java.time.LocalDateTime startTime = toStoredPrecision(request.getStartTime());
@@ -91,13 +105,13 @@ public class EventService {
                 .organizer(organizer)
                 .title(request.getTitle())
                 .description(request.getDescription())
-                .imageUrl(request.getImageUrl())
+                .imageUrl(validImageUrl(request.getImageUrl()))
                 .location(request.getLocation())
                 .startTime(startTime)
                 .endTime(endTime)
                 .capacity(request.getCapacity())
                 .cancelDeadlineHours(request.getCancelDeadlineHours() != null ? request.getCancelDeadlineHours() : 72)
-                .status(request.getStatus() != null ? EventStatus.valueOf(request.getStatus().toUpperCase()) : EventStatus.OPEN)
+                .status(parseStatus(request.getStatus(), EventStatus.OPEN))
                 .build();
                 
         event = eventRepository.save(event);
@@ -113,18 +127,14 @@ public class EventService {
         
         event.setTitle(request.getTitle());
         event.setDescription(request.getDescription());
-        event.setImageUrl(request.getImageUrl());
+        event.setImageUrl(validImageUrl(request.getImageUrl()));
         event.setLocation(request.getLocation());
         event.setStartTime(startTime);
         event.setEndTime(endTime);
         event.setCapacity(request.getCapacity());
         if (request.getCancelDeadlineHours() != null) event.setCancelDeadlineHours(request.getCancelDeadlineHours());
         
-        if (request.getStatus() != null) {
-            try {
-                event.setStatus(EventStatus.valueOf(request.getStatus().toUpperCase()));
-            } catch (Exception e) {}
-        }
+        event.setStatus(parseStatus(request.getStatus(), event.getStatus()));
 
         event = eventRepository.save(event);
         long taken = bookingRepository.countByEventIdAndStatus(id, BookingStatus.CONFIRMED);

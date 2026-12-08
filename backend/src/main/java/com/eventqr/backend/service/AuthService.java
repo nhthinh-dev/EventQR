@@ -34,6 +34,7 @@ public class AuthService {
         if (userRepository.existsByEmail(request.getEmail())) {
             throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
         }
+        PasswordPolicy.validateNew(request.getPassword());   // gồm giới hạn 72 byte UTF-8 của BCrypt
 
         User user = User.builder()
                 .name(request.getName())

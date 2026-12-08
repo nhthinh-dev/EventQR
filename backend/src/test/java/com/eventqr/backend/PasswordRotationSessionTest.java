@@ -72,8 +72,9 @@ class PasswordRotationSessionTest extends RegressionTestSupport {
         mvc.perform(auth(post("/api/admin/users/" + fresh.getId() + "/toggle-lock"), adminToken()))
                 .andExpect(status().isNoContent());
         assertThat(userRepository.findByEmail(email).orElseThrow().getIsActive()).isTrue();
+        // Phase 1: user không tồn tại → 404 USER_NOT_FOUND (trước đây VALIDATION_ERROR 400)
         mvc.perform(auth(post("/api/admin/users/999999/toggle-lock"), adminToken()))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isNotFound());
     }
 
     @Test
