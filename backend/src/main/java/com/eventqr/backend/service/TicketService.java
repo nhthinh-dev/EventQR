@@ -21,6 +21,7 @@ import java.util.List;
 public class TicketService {
     private final TicketRepository ticketRepository;
     private final AuditService audit;
+    private final EventAccessService eventAccess;
 
     @Transactional(readOnly = true)
     public List<TicketResponse> getMyTickets(Long userId) {
@@ -38,9 +39,13 @@ public class TicketService {
         return TicketResponse.from(ticket);
     }
 
-    /** Chỉ ghi log khi THẤT BẠI (quét thử thành công rất nhiều, không cần lưu). */
+    /**
+     * Chỉ ghi log khi THẤT BẠI (quét thử thành công rất nhiều, không cần lưu). Quyền theo sự kiện được kiểm tra
+     * TRƯỚC khi tra vé (EventAccessService tự ghi ACCESS_DENIED).
+     */
     @Transactional(readOnly = true)
     public TicketVerifyResponse verifyTicket(String code, Long eventId, User me) {
+        eventAccess.assertCanOperate(eventId, me);
         try {
             return doVerify(code, eventId);
         } catch (AppException e) {
@@ -51,11 +56,8 @@ public class TicketService {
     }
 
     private TicketVerifyResponse doVerify(String code, Long eventId) {
-        Ticket ticket = ticketRepository.findByTicketCode(code)
+        Ticket ticket = ticketRepository.findByTicketCodeAndBooking_Event_Id(code, eventId)
                 .orElseThrow(() -> new AppException(ErrorCode.TICKET_NOT_FOUND));
-        if (!ticket.getBooking().getEvent().getId().equals(eventId)) {
-            throw new AppException(ErrorCode.TICKET_WRONG_EVENT);
-        }
         if (LocalDateTime.now().isBefore(ticket.getBooking().getEvent().getStartTime().minusHours(4))) {
             throw new AppException(ErrorCode.CHECKIN_TOO_EARLY);
         }
@@ -66,7 +68,7 @@ public class TicketService {
                 .ticketCode(ticket.getTicketCode())
                 .attendeeName(ticket.getBooking().getUser().getName())
                 .attendeeEmail(ticket.getBooking().getUser().getEmail())
-                .attendeePhone(ticket.getBooking().getUser().getPhone())
+                .attendeePhone(TicketVerifyResponse.maskPhone(ticket.getBooking().getUser().getPhone()))
                 .attendeeDob(ticket.getBooking().getUser().getDob())
                 .eventTitle(ticket.getBooking().getEvent().getTitle())
                 .status(ticket.getStatus().name())

@@ -4,14 +4,17 @@ import com.eventqr.backend.dto.EventRequest;
 import com.eventqr.backend.dto.EventResponse;
 import com.eventqr.backend.dto.PageResponse;
 import com.eventqr.backend.entity.Event;
+import com.eventqr.backend.entity.EventStaff;
 import com.eventqr.backend.entity.User;
 import com.eventqr.backend.entity.enums.AuditAction;
 import com.eventqr.backend.entity.enums.BookingStatus;
 import com.eventqr.backend.entity.enums.EventStatus;
+import com.eventqr.backend.entity.enums.Role;
 import com.eventqr.backend.exception.AppException;
 import com.eventqr.backend.exception.ErrorCode;
 import com.eventqr.backend.repository.BookingRepository;
 import com.eventqr.backend.repository.EventRepository;
+import com.eventqr.backend.repository.EventStaffRepository;
 import com.eventqr.backend.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -21,7 +24,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -29,6 +35,7 @@ public class EventService {
     private final EventRepository eventRepository;
     private final BookingRepository bookingRepository;
     private final UserRepository userRepository;
+    private final EventStaffRepository staffRepository;
     private final AuditService audit;
 
     @Transactional(readOnly = true)
@@ -104,7 +111,12 @@ public class EventService {
                 .cancelDeadlineHours(request.getCancelDeadlineHours() != null ? request.getCancelDeadlineHours() : 72)
                 .status(parseStatus(request.getStatus(), EventStatus.OPEN))
                 .build());
-        audit.success(AuditAction.EVENT_CREATED, me, "EVENT", event.getId(), null);
+        // null → giữ hành vi cũ: mọi ORGANIZER đang hoạt động đều được giao
+        List<User> staff = request.getStaffIds() == null
+                ? userRepository.findByRoleAndIsActiveTrue(Role.ORGANIZER)
+                : resolveOrganizers(request.getStaffIds());
+        assignStaff(event, staff);
+        audit.success(AuditAction.EVENT_CREATED, me, "EVENT", event.getId(), "staff=" + staff.size());
         return EventResponse.from(event, 0);
     }
 
@@ -126,7 +138,14 @@ public class EventService {
         event.setStatus(parseStatus(request.getStatus(), event.getStatus()));
 
         event = eventRepository.save(event);
-        audit.success(AuditAction.EVENT_UPDATED, me, "EVENT", id, null);
+        String details = null;
+        if (request.getStaffIds() != null) {          // null → giữ nguyên; [] → thu hồi toàn bộ
+            List<User> staff = resolveOrganizers(request.getStaffIds());
+            staffRepository.deleteByEventId(id);
+            assignStaff(event, staff);
+            details = "staff=" + staff.size();
+        }
+        audit.success(AuditAction.EVENT_UPDATED, me, "EVENT", id, details);
         long taken = bookingRepository.countByEventIdAndStatus(id, BookingStatus.CONFIRMED);
         return EventResponse.from(event, taken);
     }
@@ -137,7 +156,32 @@ public class EventService {
         if (bookingRepository.countByEventIdAndStatus(id, BookingStatus.CONFIRMED) > 0) {
             throw new AppException(ErrorCode.EVENT_HAS_BOOKINGS);
         }
+        staffRepository.deleteByEventId(id);
         eventRepository.delete(event);
         audit.success(AuditAction.EVENT_DELETED, me, "EVENT", id, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> getStaffIds(Long eventId) {
+        if (!eventRepository.existsById(eventId)) {
+            throw new AppException(ErrorCode.EVENT_NOT_FOUND);
+        }
+        return staffRepository.findStaffIds(eventId);
+    }
+
+    /** Mỗi id phải là một user role ORGANIZER đang tồn tại; sai bất kỳ id nào → 400, không gán gì. */
+    private List<User> resolveOrganizers(List<Long> ids) {
+        Set<Long> unique = new LinkedHashSet<>(ids);
+        List<User> users = userRepository.findAllById(unique);
+        if (users.size() != unique.size() || users.stream().anyMatch(u -> u.getRole() != Role.ORGANIZER)) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR);
+        }
+        return users;
+    }
+
+    private void assignStaff(Event event, List<User> staff) {
+        staffRepository.saveAll(staff.stream()
+                .map(u -> EventStaff.builder().event(event).user(u).build())
+                .toList());
     }
 }

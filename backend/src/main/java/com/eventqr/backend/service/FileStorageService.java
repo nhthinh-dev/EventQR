@@ -28,10 +28,28 @@ public class FileStorageService {
     /** Chặn "bom" kích thước: ảnh khai báo quá nhiều điểm ảnh bị từ chối trước khi cấp phát bộ nhớ giải mã. */
     static final long MAX_PIXELS = 40_000_000L;
 
-    private final Path fileStorageLocation;
+    /** Ảnh sự kiện: công khai. Ảnh check-in: riêng tư, chỉ tải qua API có kiểm tra quyền. */
+    public enum Category { EVENT_IMAGE, CHECKIN_PHOTO }
 
-    public FileStorageService(@Value("${app.upload.dir}") String uploadDir) {
-        this.fileStorageLocation = createDir(uploadDir);
+    public static final String EVENT_IMAGE_PREFIX = "/uploads/events/";
+    public static final String CHECKIN_PHOTO_PREFIX = "/api/files/checkins/";
+
+    private final Path eventImageDir;
+    private final Path checkinPhotoDir;
+
+    public FileStorageService(@Value("${app.upload.dir}") String uploadDir,
+                              @Value("${app.upload.private-dir}") String privateDir) {
+        this.eventImageDir = createDir(Paths.get(uploadDir, "events").toString());
+        this.checkinPhotoDir = createDir(privateDir);
+        // Thư mục riêng tư KHÔNG được nằm trong cây phục vụ tĩnh (dù WebConfig chỉ phục vụ /uploads/events/**)
+        if (checkinPhotoDir.startsWith(eventImageDir)) {
+            throw new IllegalStateException("app.upload.private-dir không được nằm trong " + eventImageDir);
+        }
+    }
+
+    /** Thư mục chứa ảnh check-in (để FileAccessService đọc). */
+    public Path checkinPhotoDir() {
+        return checkinPhotoDir;
     }
 
     static Path createDir(String dir) {
@@ -44,8 +62,23 @@ public class FileStorageService {
         return p;
     }
 
-    public String storeFile(MultipartFile file) {
-        return "/uploads/" + storeImage(file, fileStorageLocation);
+    /** Kiểm tra + lưu ảnh; trả về URL tương đối mà client dùng để tải lại. */
+    public String store(MultipartFile file, Category category) {
+        return switch (category) {
+            case EVENT_IMAGE -> EVENT_IMAGE_PREFIX + storeImage(file, eventImageDir);
+            case CHECKIN_PHOTO -> CHECKIN_PHOTO_PREFIX + storeImage(file, checkinPhotoDir);
+        };
+    }
+
+    /** Xóa ảnh check-in vừa lưu (dọn khi giao dịch check-in thất bại). Không bao giờ ném lỗi. */
+    public void deleteQuietly(String url) {
+        if (url == null || !url.startsWith(CHECKIN_PHOTO_PREFIX)) return;
+        try {
+            Path p = checkinPhotoDir.resolve(url.substring(CHECKIN_PHOTO_PREFIX.length())).normalize();
+            if (p.startsWith(checkinPhotoDir)) Files.deleteIfExists(p);
+        } catch (IOException | RuntimeException ignored) {
+            // file mồ côi không ảnh hưởng nghiệp vụ
+        }
     }
 
     /** Kiểm tra + lưu ảnh vào {@code dir}; trả về tên file do server sinh. */

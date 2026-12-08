@@ -8,12 +8,14 @@ import com.eventqr.backend.dto.UserCreateRequest;
 import com.eventqr.backend.entity.enums.AuditAction;
 import com.eventqr.backend.security.CustomUserDetails;
 import com.eventqr.backend.service.AdminService;
+import com.eventqr.backend.service.EventService;
 import com.eventqr.backend.service.FileStorageService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -22,12 +24,14 @@ import java.util.List;
 import java.util.Map;
 
 @RestController
+@PreAuthorize("hasRole('ADMIN')")
 @RequestMapping("/api/admin")
 @RequiredArgsConstructor
 public class AdminController {
 
     private final FileStorageService fileStorageService;
     private final AdminService adminService;
+    private final EventService eventService;
 
     @GetMapping("/users")
     public ResponseEntity<List<UserAdminResponse>> getAllUsers() {
@@ -53,6 +57,12 @@ public class AdminController {
         return ResponseEntity.ok(adminService.getCheckInsByEvent(eventId, page, size));
     }
 
+    /** Danh sách id organizer được giao sự kiện (form sửa sự kiện điền sẵn). */
+    @GetMapping("/events/{eventId}/staff")
+    public ResponseEntity<List<Long>> getEventStaff(@PathVariable Long eventId) {
+        return ResponseEntity.ok(eventService.getStaffIds(eventId));
+    }
+
     @GetMapping("/check-ins")
     public ResponseEntity<PageResponse<CheckInHistoryResponse>> getAllCheckIns(
             @RequestParam(defaultValue = "0") int page,
@@ -68,7 +78,7 @@ public class AdminController {
 
     @PostMapping(value = "/upload-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, String>> uploadImage(@RequestParam("file") MultipartFile file) {
-        return ResponseEntity.ok(Map.of("imageUrl", fileStorageService.storeFile(file)));
+        return ResponseEntity.ok(Map.of("imageUrl", fileStorageService.store(file, FileStorageService.Category.EVENT_IMAGE)));
     }
 
     /** Nhật ký truy vết, mới nhất trước; lọc theo action (tùy chọn). */

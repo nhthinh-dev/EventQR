@@ -44,4 +44,11 @@ public class EventRequest {
 
     @Pattern(regexp = "(?i)OPEN|CLOSED", message = "Trạng thái sự kiện không hợp lệ")
     private String status;
+
+    /**
+     * Organizer được giao (tùy chọn). Tạo: null → gán mọi ORGANIZER đang hoạt động (hành vi cũ). Sửa: null → giữ
+     * nguyên, [] → thu hồi toàn bộ, có giá trị → thay toàn bộ danh sách.
+     */
+    @Size(max = 500, message = "Danh sách người phụ trách quá dài")
+    private java.util.List<@jakarta.validation.constraints.NotNull(message = "Id người phụ trách không hợp lệ") Long> staffIds;
 }

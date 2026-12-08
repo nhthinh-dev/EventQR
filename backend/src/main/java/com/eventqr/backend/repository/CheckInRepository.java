@@ -15,4 +15,16 @@ public interface CheckInRepository extends JpaRepository<CheckIn, Long> {
     org.springframework.data.domain.Page<com.eventqr.backend.entity.CheckIn> findByTicketBookingEventIdOrderByCheckedInAtDesc(Long eventId, org.springframework.data.domain.Pageable pageable);
 
     long countByTicketBookingEventId(Long eventId);
+
+    java.util.Optional<CheckIn> findByPhotoUrl(String photoUrl);
+
+    @org.springframework.data.jpa.repository.Query("select c.ticket.id as ticketId, c.checkedInAt as checkedInAt, c.photoUrl as photoUrl "
+            + "from CheckIn c where c.ticket.booking.event.id = :eventId")
+    List<CheckInView> findViewsByEventId(@org.springframework.data.repository.query.Param("eventId") Long eventId);
+
+    interface CheckInView {
+        Long getTicketId();
+        java.time.LocalDateTime getCheckedInAt();
+        String getPhotoUrl();
+    }
 }

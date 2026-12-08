@@ -30,6 +30,7 @@ public class CheckInService {
     private final UserRepository userRepository;
     private final FileStorageService fileStorageService;
     private final AuditService audit;
+    private final EventAccessService eventAccess;
 
     @Transactional
     public CheckInResponse checkInWithPhoto(String ticketCode, Long eventId, MultipartFile photo, User me) {
@@ -43,6 +44,7 @@ public class CheckInService {
     }
 
     private CheckInResponse audited(String code, Long eventId, User me, java.util.function.Supplier<CheckInResponse> op) {
+        eventAccess.assertCanOperate(eventId, me);   // trước khi tra vé hay lưu ảnh
         try {
             return op.get();
         } catch (AppException e) {
@@ -53,12 +55,9 @@ public class CheckInService {
     }
 
     private CheckInResponse doCheckIn(String code, Long eventId, MultipartFile photo, boolean photoRequired, User me) {
-        Ticket ticket = ticketRepository.findByTicketCode(code)
+        Ticket ticket = ticketRepository.findByTicketCodeAndBooking_Event_Id(code, eventId)
                 .orElseThrow(() -> new AppException(ErrorCode.TICKET_NOT_FOUND));
         Event event = ticket.getBooking().getEvent();
-        if (!event.getId().equals(eventId)) {
-            throw new AppException(ErrorCode.TICKET_WRONG_EVENT);
-        }
         if (LocalDateTime.now().isBefore(event.getStartTime().minusHours(4))) {
             throw new AppException(ErrorCode.CHECKIN_TOO_EARLY);
         }
@@ -66,7 +65,7 @@ public class CheckInService {
             throw new AppException(ErrorCode.TICKET_ALREADY_CHECKED_IN);
         }
 
-        String photoUrl = photoRequired ? fileStorageService.storeFile(photo) : null;
+        String photoUrl = photoRequired ? fileStorageService.store(photo, FileStorageService.Category.CHECKIN_PHOTO) : null;
         ticket.setStatus(TicketStatus.CHECKED_IN);
         CheckIn checkIn = CheckIn.builder()
                 .ticket(ticket)

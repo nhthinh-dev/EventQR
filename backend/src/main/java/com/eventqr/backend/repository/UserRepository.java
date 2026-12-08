@@ -15,6 +15,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
     boolean existsByEmail(String email);
     boolean existsByRole(Role role);
     List<User> findByRole(Role role);
+    List<User> findByRoleAndIsActiveTrue(Role role);
 
     /**
      * Đặt mật khẩu mới KHÔNG điều kiện (DataSeeder xoay mật khẩu admin). Cột password là updatable=false nên đây

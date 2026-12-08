@@ -52,6 +52,16 @@ class AdminRepository {
     }
   }
 
+  /// Id các organizer được giao sự kiện (form sửa điền sẵn).
+  Future<Set<int>> getEventStaff(int eventId) async {
+    try {
+      final response = await _dio.get('/api/admin/events/$eventId/staff');
+      return (response.data as List).map((e) => (e as num).toInt()).toSet();
+    } on DioException catch (e) {
+      throw AppException.fromDio(e);
+    }
+  }
+
   Future<void> createEvent(Map<String, dynamic> request) async {
     try {
       await _dio.post('/api/events', data: request);
