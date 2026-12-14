@@ -16,6 +16,7 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -33,7 +34,11 @@ public class SecurityConfig {
     private final JwtAccessDeniedHandler accessDeniedHandler;
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http, @Value("${app.security.hsts:true}") boolean hsts)
+            throws Exception {
+        if (!hsts) {
+            http.headers(h -> h.httpStrictTransportSecurity(HeadersConfigurer.HstsConfig::disable));
+        }
         http.csrf(AbstractHttpConfigurer::disable)            // API stateless dùng Bearer token → không cần CSRF
             .cors(Customizer.withDefaults())                   // bean CorsConfigurationSource bên dưới
             .exceptionHandling(exception -> exception

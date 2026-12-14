@@ -53,9 +53,11 @@ class AuthRepository {
   /// mở sau. Không bao giờ ném lỗi để app luôn mở được.
   Future<void> restoreSession({Duration timeout = const Duration(seconds: 4)}) async {
     final cancel = CancelToken();
-    final timer = Timer(timeout, cancel.cancel);
+    Timer? timer;
     try {
       if (await _storage.read() == null) return;
+      // Bấm giờ SAU khi đọc xong: lần đầu mở Keystore trên máy chậm có thể mất vài giây
+      timer = Timer(timeout, cancel.cancel);
       final response = await _dio.get('/api/users/me', cancelToken: cancel);
       final role = response.data['role'] as String?;
       if (role != null) await _storage.saveRole(role);
@@ -63,7 +65,7 @@ class AuthRepository {
     } catch (_) {
       // giữ AuthRole.guest → màn đăng nhập
     } finally {
-      timer.cancel();
+      timer?.cancel();
     }
   }
 

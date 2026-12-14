@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:event_ticket_app/core/network/api_client.dart';
@@ -9,12 +10,13 @@ import 'package:flutter_test/flutter_test.dart';
 class FakeStorage extends TokenStorage {
   String? token;
   String? role;
+  Duration readDelay = Duration.zero;
   FakeStorage([this.token]);
 
   @override
   Future<void> save(String t) async => token = t;
   @override
-  Future<String?> read() async => token;
+  Future<String?> read() => Future.delayed(readDelay, () => token);
   @override
   Future<void> saveRole(String r) async => role = r;
   @override
@@ -140,6 +142,16 @@ void main() {
       final c = containerWith(FakeStorage());
       await c.read(authRepositoryProvider).restoreSession();
       expect((c.read(authStateProvider), calls), (AuthRole.guest, 0));
+    });
+
+    test('Keystore khởi tạo chậm không ăn vào thời gian chờ mạng', () async {
+      handle = (r) => reply(r, 200, '{"role":"USER"}');
+      final s = FakeStorage('T1')..readDelay = const Duration(milliseconds: 600);
+      final c = containerWith(s);
+      final done = c.read(authRepositoryProvider).restoreSession(timeout: const Duration(milliseconds: 500));
+      Timer(const Duration(milliseconds: 601), () => s.readDelay = Duration.zero); // chỉ lần đọc đầu chậm
+      await done;
+      expect(c.read(authStateProvider), AuthRole.user);
     });
 
     test('server treo → không chặn mở app, giữ token', () async {

@@ -11,8 +11,7 @@ backend/secrets-*.properties
 /uploads/
 /private-uploads/
 /logs/
-backend/certs/*.p12
-backend/certs/*.jks
+backend/certs/
 *.env
 # bản dump CSDL (dữ liệu cá nhân, hash mật khẩu) – lưới an toàn, nên ghi dump ra ngoài repo
 backup*.sql
@@ -23,4 +22,6 @@ backup*.sql
 event_ticket_app/android/build/
 event_ticket_app/android/key.properties
 event_ticket_app/android/app/*.jks
-event_ticket_app/assets/certs/*-key.pem
+# chứng chỉ CA dev: mỗi máy tự sinh (backend/scripts/make-dev-cert.ps1)
+event_ticket_app/assets/certs/*.pem
+event_ticket_app/assets/certs/*.der
