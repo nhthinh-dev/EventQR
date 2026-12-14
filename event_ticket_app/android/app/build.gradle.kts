@@ -7,7 +7,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Khóa ký bản phát hành: android/key.properties (đã .gitignore) – xem README, mục "Build bản phát hành"
+// Khóa ký bản phát hành: android/key.properties (đã .gitignore) – xem TRIEN_KHAI.md, mục "Build bản phát hành"
 val keystoreProperties = Properties().apply {
     val file = rootProject.file("key.properties")
     if (file.exists()) file.inputStream().use { load(it) }
