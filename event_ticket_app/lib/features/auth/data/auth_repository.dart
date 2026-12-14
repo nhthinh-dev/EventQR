@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,15 +33,39 @@ class AuthRepository {
       await _storage.save(token); 
       await _storage.saveRole(role);
       
-      AuthRole authRole = AuthRole.user;
-      if (role == 'ORGANIZER') authRole = AuthRole.organizer;
-      if (role == 'ADMIN') authRole = AuthRole.admin;
-
-      _ref.read(authStateProvider.notifier).setRole(authRole); 
+      _ref.read(authStateProvider.notifier).setRole(_roleOf(role));
       
       return response.data['name'] as String; 
     } on DioException catch (e) {
       throw AppException.fromDio(e); 
+    }
+  }
+
+  static AuthRole _roleOf(String? role) => switch (role) {
+        'ADMIN' => AuthRole.admin,
+        'ORGANIZER' => AuthRole.organizer,
+        'USER' => AuthRole.user,
+        _ => AuthRole.guest,
+      };
+
+  /// Khôi phục phiên khi mở app: token còn trong máy được hỏi lại server, role lấy TỪ SERVER (không tin role đã lưu).
+  /// 401 → interceptor đã xoá token. Mất mạng / server chậm quá [timeout] → về màn đăng nhập, token vẫn giữ cho lần
+  /// mở sau. Không bao giờ ném lỗi để app luôn mở được.
+  Future<void> restoreSession({Duration timeout = const Duration(seconds: 4)}) async {
+    final cancel = CancelToken();
+    Timer? timer;
+    try {
+      if (await _storage.read() == null) return;
+      // Bấm giờ SAU khi đọc xong: lần đầu mở Keystore trên máy chậm có thể mất vài giây
+      timer = Timer(timeout, cancel.cancel);
+      final response = await _dio.get('/api/users/me', cancelToken: cancel);
+      final role = response.data['role'] as String?;
+      if (role != null) await _storage.saveRole(role);
+      _ref.read(authStateProvider.notifier).setRole(_roleOf(role));
+    } catch (_) {
+      // giữ AuthRole.guest → màn đăng nhập
+    } finally {
+      timer?.cancel();
     }
   }
 

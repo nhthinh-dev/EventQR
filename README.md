@@ -61,7 +61,7 @@ Hệ thống được thiết kế theo mô hình **End-to-End Event Management*
 - **Nền tảng**: Flutter (SDK 3.x) & Ngôn ngữ Dart
 - **Điều hướng (Routing)**: Navigator & Custom App Router
 - **Xử lý Camera & Quét mã**: `mobile_scanner`
-- **Lưu trữ bảo mật**: Token Storage (Lưu trữ JWT an toàn trên thiết bị)
+- **Lưu trữ bảo mật**: `flutter_secure_storage` (JWT mã hóa AES-GCM, khóa nằm trong Android Keystore / iOS Keychain)
 - **Giao tiếp mạng**: HTTP Client chuẩn hóa với cấu trúc Repository Pattern
 - **Thiết kế giao diện**: Material 3 Design, Theme tùy biến sang trọng
 
@@ -141,20 +141,38 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - *Profile `prod` không tự tạo admin với mật khẩu mặc định: **bắt buộc** đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên trên DB mới – thiếu thì app dừng lại (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
    - *Nâng cấp DB cũ lên `prod` (admin còn dùng `admin123`): app sẽ từ chối khởi động cho tới khi xoay mật khẩu. **Dừng hết các instance bản cũ trước khi xoay** (không nâng cấp cuốn chiếu qua thay đổi này): bản cũ vẫn ghi cả cột `password` khi lưu hồ sơ nên có thể ghi đè lại mật khẩu demo sau khi đã xoay. Sau đó khởi động **một lần** (mọi phiên đăng nhập cũ của tài khoản đó tự hết hiệu lực) với `ADMIN_EMAIL=<email admin đó>`, `ADMIN_INITIAL_PASSWORD=<mật khẩu mới>` và `ADMIN_RESET_PASSWORD=true` (lặp lại cho từng admin còn dùng mật khẩu demo, kể cả tài khoản đang bị khóa; xoay mật khẩu luôn cần `ADMIN_INITIAL_PASSWORD` tường minh, kể cả ở `dev`), sau đó gỡ `ADMIN_RESET_PASSWORD` khỏi cấu hình.*
    - *Ảnh upload (`backend/uploads/`) không còn nằm trong git: khi cập nhật một máy đã có dữ liệu, hãy sao lưu thư mục này trước khi `git pull` rồi chép lại sau đó (xem `KE_HOACH_BAO_MAT.md`, mục 0.2).*
-3. **Chạy Server:**
-   Mở Terminal tại thư mục `backend` và chạy lệnh:
-   ```bash
-   # Trên Windows:
-   mvn spring-boot:run
-
-   # Hoặc dùng Maven Wrapper (nếu có):
-   .\mvnw.cmd spring-boot:run
+3. **Tạo chứng chỉ HTTPS cho dev (một lần trên mỗi máy, chỉ cần JDK):**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File backend/scripts/make-dev-cert.ps1
+   # chạy app trên điện thoại thật: thêm IP LAN của máy tính (xem bằng ipconfig)
+   powershell -ExecutionPolicy Bypass -File backend/scripts/make-dev-cert.ps1 -LanIp 192.168.1.15
    ```
-4. **Kiểm tra khởi động:**
-   - Server Backend sẽ chạy tại cổng: `http://localhost:8080`.
+   Khóa server nằm ở `backend/certs/`, chứng chỉ CA công khai nằm ở `event_ticket_app/assets/certs/`; cả hai đã `.gitignore`. Mỗi lần chạy sinh CA mới → khởi động lại backend và build lại app. Chứng chỉ có hạn 397 ngày. Chạy Flutter **web**: thêm `-TrustBrowser` để trình duyệt tin CA này.
+4. **Chạy Server** (từ thư mục `backend`):
+   ```powershell
+   $env:SPRING_PROFILES_ACTIVE = 'dev,https'
+   mvn spring-boot:run
+   ```
+5. **Kiểm tra khởi động:**
+   - Backend chạy tại `https://localhost:8443`; cổng HTTP 8080 không mở.
    - Lần đầu chạy profile `dev` trên DB trống, log xuất hiện dòng `Đã tạo tài khoản ADMIN admin@gmail.com ...`
      (mật khẩu demo `admin123` – hãy đổi sau khi đăng nhập; mật khẩu không được in ra log).
-   - Truy cập giao diện thử nghiệm API Swagger UI tại: `http://localhost:8080/swagger-ui/index.html`.
+   - Swagger UI: `https://localhost:8443/swagger-ui/index.html`.
+   - *Không muốn dùng HTTPS khi dev: bỏ `https` khỏi profile (server về `http://localhost:8080`) và chạy app với `--dart-define=API_BASE_URL=http://10.0.2.2:8080`. Bản release luôn bắt buộc HTTPS.*
+
+> **Kết nối MySQL** mặc định dùng `sslMode=REQUIRED` (MySQL 8 tự sinh chứng chỉ). Nếu bạn tự đặt `DB_URL`, hãy thay `useSSL=false&allowPublicKeyRetrieval=true` bằng `sslMode=REQUIRED`; DB ở máy khác nên dùng `sslMode=VERIFY_CA` kèm truststore.
+
+#### Production
+
+Để reverse proxy lo TLS, backend chỉ nghe `127.0.0.1:8080` (mặc định của profile `prod`). Ví dụ Caddyfile, tự xin chứng chỉ Let's Encrypt:
+
+```
+api.ten-mien-cua-ban.vn {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Proxy nằm ở máy hoặc container khác: đặt `SERVER_ADDRESS` (địa chỉ backend lắng nghe) và `TRUSTED_PROXIES` (regex IP của proxy); thiếu `TRUSTED_PROXIES` thì audit log và giới hạn đăng nhập sẽ thấy mọi người dùng chung một IP là IP của proxy. Có bản web thì đặt `CORS_ALLOWED_ORIGINS=https://<domain web>` (mặc định prod không cho origin nào).
 
 ---
 
@@ -170,15 +188,31 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    flutter pub get
    ```
 
-3. **Cấu hình địa chỉ IP máy chủ:**
-   - File cấu hình mạng nằm tại: `event_ticket_app/lib/core/config/app_config.dart`.
-   - **Chạy trên Máy ảo Android (Android Emulator):** Giữ nguyên mặc định `http://10.0.2.2:8080` (đây là IP ánh xạ localhost của máy ảo).
-   - **Chạy trên Thiết bị thật (Cắm dây USB / Wi-Fi):** Đổi `baseUrl` thành IP mạng LAN máy tính của bạn (Dùng lệnh `ipconfig` trên Windows để lấy IP, ví dụ: `http://192.168.1.15:8080`).
-
-4. **Khởi chạy ứng dụng:**
+3. **Khởi chạy ứng dụng** (địa chỉ server truyền qua `--dart-define`, không sửa code):
    ```bash
+   # Máy ảo Android: mặc định https://10.0.2.2:8443
    flutter run
+   # Điện thoại thật cùng Wi-Fi (IP phải có trong chứng chỉ, xem -LanIp ở Bước 1)
+   flutter run --dart-define=API_BASE_URL=https://192.168.1.15:8443
    ```
+
+4. **Build bản phát hành:**
+   - Tạo khóa ký một lần, cất **ngoài** repo và sao lưu (mất khóa là không phát hành được bản cập nhật):
+     ```bash
+     keytool -genkeypair -v -keystore <đường dẫn>/eventqr-release.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
+     ```
+   - Tạo `event_ticket_app/android/key.properties` (đã `.gitignore`; đường dẫn dùng dấu `/`):
+     ```properties
+     storeFile=D:/keys/eventqr-release.jks
+     storePassword=...
+     keyAlias=upload
+     keyPassword=...
+     ```
+   - Build:
+     ```bash
+     flutter build apk --release --dart-define=API_BASE_URL=https://api.ten-mien-cua-ban.vn --obfuscate --split-debug-info=build/symbols
+     ```
+   - Thiếu `key.properties` thì APK không được ký và không cài được; thiếu `API_BASE_URL` thì app dừng ngay khi mở. Bản release không tin CA dev.
 
 ---
 
@@ -190,7 +224,7 @@ Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ h�
    - Đăng nhập bằng tài khoản: `admin@gmail.com` / `admin123`.
    - Vào mục **Admin Dashboard**: Xem danh sách người dùng, tạo mới một tài khoản với vai trò **ORGANIZER** (Ban tổ chức).
 2. **Đăng ký tài khoản Khách hàng (User)**:
-   - Đăng xuất tài khoản Admin, chọn "Đăng ký" tài khoản mới (Ví dụ: `user1@gmail.com` / `123456`).
+   - Đăng xuất tài khoản Admin, chọn "Đăng ký" tài khoản mới (Ví dụ: `user1@gmail.com` / `Passw0rd123`; mật khẩu tối thiểu 8 ký tự, có cả chữ và số).
    - Vào tab **Hồ sơ (Profile)** để cập nhật thông tin cá nhân.
 3. **Lướt xem sự kiện & Đặt vé (Booking)**:
    - Tại trang chủ **Events**, chọn một sự kiện bất kỳ (Ví dụ: Đêm nhạc Rock, Workshop Công nghệ).

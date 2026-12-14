@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Áp dụng cho thành phần native. HttpClient của Dart không đọc file này: chốt chặn http:// ở bản release nằm trong
+     AppConfig.resolveBaseUrl. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
