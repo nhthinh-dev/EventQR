@@ -12,7 +12,7 @@
 --    MySQL Workbench hoặc DBeaver.
 --  * Dùng tài khoản QUẢN TRỊ MySQL (<admin_user>): cần ALTER, và mysqldump (8.0.21+) cần PROCESS.
 --  * SAO LƯU TRƯỚC, ra NGOÀI thư mục repo (dump chứa dữ liệu cá nhân + hash mật khẩu), và chỉ nâng cấp
---    khi sao lưu thành công (xem README – có bản bash và PowerShell):
+--    khi sao lưu thành công (xem TRIEN_KHAI.md – có bản bash và PowerShell):
 --      mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces
 --                --result-file="$BK" <db> && test -s "$BK" && <lệnh dưới>
 --    với BK="$(mktemp "$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")" (file mới mỗi lần, quyền 600).

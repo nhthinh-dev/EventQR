@@ -77,168 +77,189 @@ Hệ thống được thiết kế theo mô hình **End-to-End Event Management*
 
 ---
 
-## 🚀 Hướng Dẫn Cài Đặt & Chạy Test
+## 🚀 Hướng Dẫn Chạy Từng Bước (Cho Người Mới)
 
-Làm theo các bước dưới đây để chạy và kiểm thử toàn bộ hệ sinh thái EventQR trên máy tính của bạn.
+Clone về chưa chạy được ngay: mật khẩu và chứng chỉ không nằm trong repo, mỗi người tự tạo trên máy mình. Làm đủ các bước dưới đây, lần đầu mất khoảng 30–60 phút, chủ yếu là chờ tải.
 
-### Yêu Cầu Hệ Thống (Prerequisites)
-- [Java Development Kit (JDK 17 trở lên)](https://adoptium.net/).
-- [MySQL Server (8.0+)](https://dev.mysql.com/downloads/installer/).
-- [Flutter SDK (3.x)](https://docs.flutter.dev/get-started/install).
-- [Android Studio](https://developer.android.com/studio) hoặc [VS Code](https://code.visualstudio.com/) có cài sẵn Flutter Extension.
+> Lệnh viết cho **PowerShell trên Windows**. Dùng macOS/Linux thì xem thêm mục [macOS và Linux](#macos-và-linux).
 
----
+### Bước 0: Cài phần mềm
 
-### Bước 1: Khởi động Backend (Spring Boot & MySQL)
+| Phần mềm | Phiên bản | Kiểm tra đã cài |
+|---|---|---|
+| [Git](https://git-scm.com/downloads) | bất kỳ | `git --version` |
+| [JDK](https://adoptium.net/) | 17 trở lên | `java -version` |
+| [MySQL Server](https://dev.mysql.com/downloads/installer/) | 8.0 trở lên | dịch vụ MySQL đang chạy |
+| [Flutter](https://docs.flutter.dev/get-started/install) | 3.35 trở lên | `flutter --version` |
+| [Android Studio](https://developer.android.com/studio) | mới nhất | `flutter doctor` không báo lỗi ở mục Android |
 
-1. **Khởi động dịch vụ MySQL:** Đảm bảo MySQL đang chạy tại cổng mặc định `3306`.
-2. **Cấu hình secret (DB + JWT) – không sửa file được commit:**
-   - Sao chép `backend/secrets.example.properties` thành `backend/secrets.properties` (file này đã nằm trong `.gitignore`).
-   - Điền `DB_USERNAME`, `DB_PASSWORD` (tài khoản MySQL trên máy bạn) và `JWT_SECRET` (sinh bằng `openssl rand -base64 48`). App từ chối khởi động nếu `JWT_SECRET` ngắn hơn 32 byte hoặc trùng một khóa đã công khai trong repo (khóa cũ trong `application.properties`, chuỗi mẫu) – deployment cũ phải sinh khóa mới, mọi token cũ hết hiệu lực.
-   - Hoặc đặt các biến môi trường cùng tên (`DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, tùy chọn `DB_URL`) thay cho file.
-   - ⚠️ `secrets.properties` được đọc theo **ISO-8859-1** (không phải UTF-8): chỉ dùng ký tự ASCII trong file. Mật khẩu có dấu/ký tự Unicode → đặt bằng **biến môi trường**, hoặc viết dạng escape `\uXXXX` trong file – nếu không, MySQL/admin sẽ nhận một mật khẩu khác với mật khẩu bạn gõ.
-   - `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `ADMIN_INITIAL_PASSWORD` được dùng **nguyên văn**: các ký tự như `$ { } # :` trong giá trị không bị Spring hiểu là placeholder/biểu thức. (Lưu ý `\` trong file `.properties` vẫn là ký tự escape – viết `\\` cho một dấu `\`.)
-   - **Nâng cấp từ bản cũ – bắt buộc đổi tài khoản MySQL:** mật khẩu MySQL của bản cũ nằm trong lịch sử git, **không** chép lại vào `secrets.properties`. Tạo tài khoản riêng cho app và đổi mật khẩu tài khoản cũ (mỗi mật khẩu mới khác nhau). `<backend_host>` là máy **chạy backend** nhìn từ MySQL: `localhost` nếu backend và MySQL cùng máy, còn khác máy thì dùng IP/hostname của máy backend (vd. `'10.0.0.5'`):
-     Trong `GRANT ... ON <db>.*`, MySQL coi `_` và `%` trong tên database là **ký tự đại diện** → phải escape bằng `\` (tên mặc định `event_ticket_db` viết thành `` `event\_ticket\_db` ``), nếu không quyền có thể áp lên cả các schema khác có tên khớp mẫu trên cùng server:
-     ```sql
-     CREATE USER 'eventqr_app'@'<backend_host>' IDENTIFIED BY '<mật khẩu mới>';
-     GRANT ALL PRIVILEGES ON `event\_ticket\_db`.* TO 'eventqr_app'@'<backend_host>';   -- dev (ddl-auto=update cần quyền DDL)
-     -- prod (ddl-auto=validate) chỉ cần: GRANT SELECT, INSERT, UPDATE, DELETE ON `event\_ticket\_db`.* TO 'eventqr_app'@'<backend_host>';
-     ALTER USER 'root'@'localhost' IDENTIFIED BY '<mật khẩu mới khác>';       -- tài khoản có mật khẩu đã lộ (lặp cho mọi host của tài khoản đó)
-     ```
-     rồi đặt `DB_USERNAME=eventqr_app` và mật khẩu mới vào `secrets.properties`.
-   - *Lưu ý: Ở profile mặc định `dev`, không cần tạo trước cơ sở dữ liệu – cờ `createDatabaseIfNotExist=true` tự tạo `event_ticket_db`.*
-   - *Chỉ bật **một** profile: `prod` không được bật cùng `dev`/`test` (kể cả qua `spring.profiles.default`) (cấu hình demo của dev sẽ không bị ghi đè) – app dừng ngay khi khởi động.*
-   - *Các lệnh `mysql`/`mysqldump` dưới đây dùng `--protocol=TCP` để đi đúng host/port trong `DB_URL` (trên Unix, `-h localhost` mặc định đi qua Unix socket và **bỏ qua** `-P`, có thể trúng nhầm instance khác).*
-   - *Tạo lược đồ, sao lưu và nâng cấp dùng **tài khoản quản trị MySQL** (`<admin_user>`, vd. `root` sau khi đã đổi mật khẩu) – **không** dùng `eventqr_app`: tài khoản app ở prod chỉ có quyền đọc/ghi dữ liệu (không `CREATE`/`ALTER`), và `mysqldump` từ MySQL 8.0.21 cần quyền toàn cục `PROCESS`. Chạy các lệnh từ **thư mục gốc repo**.*
-   - *Profile `prod` (`SPRING_PROFILES_ACTIVE=prod`) dùng `ddl-auto=validate`: trước lần khởi động đầu tiên phải tạo database **đúng host/tên trong `DB_URL`** rồi nạp lược đồ vào chính database đó:*
-     ```bash
-     mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p -e "CREATE DATABASE IF NOT EXISTS <db> CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-     mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/schema.sql"
-     ```
-   - *Nâng cấp **tại chỗ** một DB đã tạo từ `schema.sql` bản cũ (thiếu `users.phone/dob/is_active`, `events.cancel_deadline_hours`; cột thời gian `DATETIME` → `DATETIME(6)`): **dừng mọi instance backend trước khi sao lưu** và giữ dừng cho tới khi nâng cấp + kiểm tra xong (nếu app còn nhận ghi, bản dump `--single-transaction` không chứa các ghi sau thời điểm sao lưu – khôi phục khi nâng cấp lỗi sẽ làm mất booking/check-in mới), rồi sao lưu và chạy script idempotent, không mất dữ liệu. Script nâng cấp **chỉ chạy khi bản sao lưu thành công** (mã thoát 0 và file khác rỗng). File sao lưu nằm **ngoài thư mục repo** vì chứa dữ liệu cá nhân và hash mật khẩu, và **mỗi lần chạy một tên mới** (gắn thời gian) để lần chạy lại không ghi đè bản sao lưu tốt trước đó – giữ lại bản cuối cùng đã kiểm tra:*
-     ```bash
-     # bash
-     # mktemp tạo sẵn file quyền 600 (chỉ chủ sở hữu đọc được) – dump chứa dữ liệu người dùng + hash mật khẩu
-     BK="$(mktemp "$HOME/eventqr-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")" \
-       && mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces \
-               --result-file="$BK" <db> \
-       && test -s "$BK" \
-       && mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
-     ```
-     ```powershell
-     # PowerShell (dùng --result-file thay cho ">" để không bị đổi mã hóa file; thư mục $HOME trên Windows
-     # mặc định chỉ chủ tài khoản truy cập được – nếu đổi nơi lưu, chọn thư mục riêng tư tương tự)
-     # Tên duy nhất (thời gian + chuỗi ngẫu nhiên) và tạo file ĐỘC QUYỀN: nếu đã tồn tại thì New-Item báo lỗi,
-     # nên một lần chạy lỗi không bao giờ ghi đè bản sao lưu tốt trước đó (tương đương mktemp của bash)
-     $BK = Join-Path $HOME ("eventqr-backup-{0}-{1}.sql" -f (Get-Date -Format yyyyMMdd-HHmmss), [guid]::NewGuid().ToString('N').Substring(0, 8))
-     New-Item -ItemType File -Path $BK -ErrorAction Stop | Out-Null
-     mysqldump --protocol=TCP -h <host> -P <port> -u <admin_user> -p --single-transaction --no-tablespaces --result-file="$BK" <db>
-     if ($LASTEXITCODE -eq 0 -and (Test-Path $BK) -and (Get-Item $BK).Length -gt 0) {
-       mysql --protocol=TCP -h <host> -P <port> -u <admin_user> -p <db> -e "source backend/db/upgrade-legacy-schema.sql"
-     } else { Write-Error "Sao lưu thất bại – KHÔNG chạy nâng cấp" }
-     ```
-   - *Profile `prod` không tự tạo admin với mật khẩu mặc định: **bắt buộc** đặt `ADMIN_INITIAL_PASSWORD` cho lần khởi động đầu tiên trên DB mới – thiếu thì app dừng lại (profile `dev` dùng `admin123` nếu không đặt). Mật khẩu không bao giờ được ghi ra log.*
-   - *Nâng cấp DB cũ lên `prod` (admin còn dùng `admin123`): app sẽ từ chối khởi động cho tới khi xoay mật khẩu. **Dừng hết các instance bản cũ trước khi xoay** (không nâng cấp cuốn chiếu qua thay đổi này): bản cũ vẫn ghi cả cột `password` khi lưu hồ sơ nên có thể ghi đè lại mật khẩu demo sau khi đã xoay. Sau đó khởi động **một lần** (mọi phiên đăng nhập cũ của tài khoản đó tự hết hiệu lực) với `ADMIN_EMAIL=<email admin đó>`, `ADMIN_INITIAL_PASSWORD=<mật khẩu mới>` và `ADMIN_RESET_PASSWORD=true` (lặp lại cho từng admin còn dùng mật khẩu demo, kể cả tài khoản đang bị khóa; xoay mật khẩu luôn cần `ADMIN_INITIAL_PASSWORD` tường minh, kể cả ở `dev`), sau đó gỡ `ADMIN_RESET_PASSWORD` khỏi cấu hình.*
-   - *Ảnh upload (`backend/uploads/`) không còn nằm trong git: khi cập nhật một máy đã có dữ liệu, hãy sao lưu thư mục này trước khi `git pull` rồi chép lại sau đó (xem `KE_HOACH_BAO_MAT.md`, mục 0.2).*
-3. **Tạo chứng chỉ HTTPS cho dev (một lần trên mỗi máy, chỉ cần JDK):**
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File backend/scripts/make-dev-cert.ps1
-   # chạy app trên điện thoại thật: thêm IP LAN của máy tính (xem bằng ipconfig)
-   powershell -ExecutionPolicy Bypass -File backend/scripts/make-dev-cert.ps1 -LanIp 192.168.1.15
-   ```
-   Khóa server nằm ở `backend/certs/`, chứng chỉ CA công khai nằm ở `event_ticket_app/assets/certs/`; cả hai đã `.gitignore`. Mỗi lần chạy sinh CA mới → khởi động lại backend và build lại app. Chứng chỉ có hạn 397 ngày. Chạy Flutter **web**: thêm `-TrustBrowser` để trình duyệt tin CA này.
-4. **Chạy Server** (từ thư mục `backend`):
-   ```powershell
-   $env:SPRING_PROFILES_ACTIVE = 'dev,https'
-   mvn spring-boot:run
-   ```
-5. **Kiểm tra khởi động:**
-   - Backend chạy tại `https://localhost:8443`; cổng HTTP 8080 không mở.
-   - Lần đầu chạy profile `dev` trên DB trống, log xuất hiện dòng `Đã tạo tài khoản ADMIN admin@gmail.com ...`
-     (mật khẩu demo `admin123` – hãy đổi sau khi đăng nhập; mật khẩu không được in ra log).
-   - Swagger UI: `https://localhost:8443/swagger-ui/index.html`.
-   - *Không muốn dùng HTTPS khi dev: bỏ `https` khỏi profile (server về `http://localhost:8080`) và chạy app với `--dart-define=API_BASE_URL=http://10.0.2.2:8080`. Bản release luôn bắt buộc HTTPS.*
+- Khi cài MySQL, **ghi lại mật khẩu `root`** để dùng ở Bước 2.
+- Trong Android Studio, mở **Device Manager → Create Device** và tạo một máy ảo.
+- `flutter doctor` báo thiếu license thì chạy `flutter doctor --android-licenses` và gõ `y`.
+- Không cần cài Maven: repo có sẵn `mvnw`, tự tải Maven ở lần chạy đầu.
 
-> **Kết nối MySQL** mặc định dùng `sslMode=REQUIRED` (MySQL 8 tự sinh chứng chỉ). Nếu bạn tự đặt `DB_URL`, hãy thay `useSSL=false&allowPublicKeyRetrieval=true` bằng `sslMode=REQUIRED`; DB ở máy khác nên dùng `sslMode=VERIFY_CA` kèm truststore.
+### Bước 1: Lấy code
 
-#### Production
-
-Để reverse proxy lo TLS, backend chỉ nghe `127.0.0.1:8080` (mặc định của profile `prod`). Ví dụ Caddyfile, tự xin chứng chỉ Let's Encrypt:
-
-```
-api.ten-mien-cua-ban.vn {
-    reverse_proxy 127.0.0.1:8080
-}
+```powershell
+git clone https://github.com/nhthinh-dev/EventQR.git
+cd EventQR
 ```
 
-Proxy nằm ở máy hoặc container khác: đặt `SERVER_ADDRESS` (địa chỉ backend lắng nghe) và `TRUSTED_PROXIES` (regex IP của proxy); thiếu `TRUSTED_PROXIES` thì audit log và giới hạn đăng nhập sẽ thấy mọi người dùng chung một IP là IP của proxy. Có bản web thì đặt `CORS_ALLOWED_ORIGINS=https://<domain web>` (mặc định prod không cho origin nào).
+### Bước 2: Tạo tài khoản MySQL cho app
 
----
+Mở **MySQL Workbench** (hoặc *MySQL Command Line Client*), đăng nhập `root` rồi chạy hai lệnh sau. Đổi `MatKhauCuaBan1` thành mật khẩu của bạn, chỉ dùng chữ không dấu và số:
 
-### Bước 2: Khởi động Frontend (Flutter Mobile App)
+```sql
+CREATE USER 'eventqr_app'@'localhost' IDENTIFIED BY 'MatKhauCuaBan1';
+GRANT ALL PRIVILEGES ON `event\_ticket\_db`.* TO 'eventqr_app'@'localhost';
+```
 
-1. Mở một cửa sổ Terminal mới, di chuyển vào thư mục `event_ticket_app`:
-   ```bash
-   cd event_ticket_app
+Không cần tạo database hay bảng, backend tự tạo `event_ticket_db` ở lần chạy đầu.
+
+### Bước 3: Tạo file cấu hình bí mật
+
+```powershell
+cd backend
+Copy-Item secrets.example.properties secrets.properties
+
+# In ra một khóa ngẫu nhiên, sao chép kết quả
+$b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+
+notepad secrets.properties
+```
+
+Trong Notepad, sửa hai dòng rồi lưu:
+
+```properties
+DB_PASSWORD=MatKhauCuaBan1
+JWT_SECRET=<dán khóa vừa in ra>
+```
+
+File này đã nằm trong `.gitignore`. **Không commit và không gửi lên nhóm chat**; mỗi người tự tạo file của mình.
+
+### Bước 4: Tạo chứng chỉ HTTPS
+
+Vẫn ở thư mục `backend`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make-dev-cert.ps1
+```
+
+Chỉ làm một lần trên mỗi máy. Nếu chạy lại, phải khởi động lại backend và chạy lại `flutter run`.
+
+### Bước 5: Chạy backend
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = 'dev,https'
+.\mvnw.cmd spring-boot:run
+```
+
+Lần đầu mất vài phút để tải thư viện. Khi log có hai dòng sau là xong:
+
+```
+Đã tạo tài khoản ADMIN admin@gmail.com ...          (chỉ ở lần chạy đầu)
+Tomcat started on port 8443 (https) ...
+```
+
+**Để nguyên cửa sổ này.** Muốn dừng thì bấm `Ctrl + C`. Danh sách API: `https://localhost:8443/swagger-ui/index.html` (trình duyệt cảnh báo chứng chỉ là bình thường với bản dev, chọn tiếp tục).
+
+Chạy bằng IntelliJ: trong Run Configuration, đặt biến môi trường `SPRING_PROFILES_ACTIVE=dev,https` và chọn *Working directory* là thư mục `backend`.
+
+### Bước 6: Chạy app
+
+Bật máy ảo trong Android Studio, rồi mở **một cửa sổ PowerShell khác** tại thư mục `EventQR`:
+
+```powershell
+cd event_ticket_app
+flutter pub get
+flutter run
+```
+
+Lần đầu build có thể mất 5–15 phút. App mở ra ở màn hình đăng nhập.
+
+### Bước 7: Chạy thử
+
+| # | Vai trò | Làm gì | Kết quả đúng |
+|---|---|---|---|
+| 1 | ADMIN | Đăng nhập `admin@gmail.com` / `admin123` | Vào Admin Dashboard |
+| 2 | ADMIN | Tạo tài khoản vai trò ORGANIZER, mật khẩu `Passw0rd123` | Tài khoản hiện trong danh sách |
+| 3 | ADMIN | Tạo sự kiện **bắt đầu sau 1–2 giờ nữa**, chọn organizer vừa tạo | Sự kiện hiện trong tab Events |
+| 4 | USER | Đăng xuất, đăng ký tài khoản mới, đặt vé | Vé và mã QR nằm trong "Vé của tôi" |
+| 5 | ORGANIZER | Đăng xuất, đăng nhập organizer, bấm "QUÉT MÃ QR CHECK-IN", quét mã hoặc nhập mã vé tay | Hiện thông tin khách |
+| 6 | ORGANIZER | Chụp ảnh và xác nhận | Check-in thành công |
+| 7 | ORGANIZER | Quét lại vé đó | Báo vé đã được check-in |
+| 8 | ADMIN | Mở tab "Nhật ký" | Thấy các lượt đăng nhập, đặt vé, check-in |
+
+- Mật khẩu cần ít nhất 8 ký tự, có cả chữ và số.
+- Chỉ check-in được từ 4 giờ trước khi sự kiện bắt đầu đến khi kết thúc.
+- **QR động** (đổi mỗi 30 giây, chống chụp màn hình) mặc định tắt. Muốn bật: chạy `$env:QR_ISSUE_SECRETS = 'true'` trước Bước 5, rồi đặt vé mới. Vé có QR động không nhập mã tay được, phải quét.
+
+### Dùng điện thoại thật
+
+Cần khi muốn quét QR bằng camera: máy ảo hiện vé, điện thoại quét. Điện thoại và máy tính phải cùng Wi-Fi.
+
+1. Chạy `ipconfig`, lấy *IPv4 Address* của Wi-Fi, ví dụ `192.168.1.15`.
+2. Trong `backend`, tạo lại chứng chỉ có IP đó, rồi khởi động lại backend:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\make-dev-cert.ps1 -LanIp 192.168.1.15
    ```
-
-2. Tải toàn bộ các gói thư viện phụ thuộc:
-   ```bash
-   flutter pub get
-   ```
-
-3. **Khởi chạy ứng dụng** (địa chỉ server truyền qua `--dart-define`, không sửa code):
-   ```bash
-   # Máy ảo Android: mặc định https://10.0.2.2:8443
-   flutter run
-   # Điện thoại thật cùng Wi-Fi (IP phải có trong chứng chỉ, xem -LanIp ở Bước 1)
+3. Bật *USB debugging* trên điện thoại, cắm cáp, rồi trong `event_ticket_app` chạy:
+   ```powershell
    flutter run --dart-define=API_BASE_URL=https://192.168.1.15:8443
    ```
+4. Windows Firewall hỏi thì cho phép Java trên mạng *Private*.
 
-4. **Build bản phát hành:**
-   - Tạo khóa ký một lần, cất **ngoài** repo và sao lưu (mất khóa là không phát hành được bản cập nhật):
-     ```bash
-     keytool -genkeypair -v -keystore <đường dẫn>/eventqr-release.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
-     ```
-   - Tạo `event_ticket_app/android/key.properties` (đã `.gitignore`; đường dẫn dùng dấu `/`):
-     ```properties
-     storeFile=D:/keys/eventqr-release.jks
-     storePassword=...
-     keyAlias=upload
-     keyPassword=...
-     ```
-   - Build:
-     ```bash
-     flutter build apk --release --dart-define=API_BASE_URL=https://api.ten-mien-cua-ban.vn --obfuscate --split-debug-info=build/symbols
-     ```
-   - Thiếu `key.properties` thì APK không được ký và không cài được; thiếu `API_BASE_URL` thì app dừng ngay khi mở. Bản release không tin CA dev.
+Chạy lại `flutter run` trên cả máy ảo, vì chứng chỉ đã đổi.
+
+### macOS và Linux
+
+Script tạo chứng chỉ chỉ chạy trên Windows, nên dùng HTTP khi dev. Làm Bước 0–3 (tạo khóa bằng `openssl rand -base64 48`, sao chép file bằng `cp`), bỏ Bước 4, rồi:
+
+```bash
+# Cửa sổ 1, trong backend/
+SPRING_PROFILES_ACTIVE=dev ./mvnw spring-boot:run
+
+# Cửa sổ 2, trong event_ticket_app/
+flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080
+```
+
+### Gặp lỗi?
+
+| Thông báo | Nguyên nhân và cách sửa |
+|---|---|
+| `app.jwt.secret (JWT_SECRET) phải được cấu hình` | Chưa có `backend/secrets.properties`, chưa điền `JWT_SECRET`, hoặc không chạy từ thư mục `backend` (Bước 3) |
+| `Access denied for user 'eventqr_app'` | `DB_PASSWORD` khác mật khẩu đã tạo ở Bước 2 |
+| `Communications link failure` | MySQL chưa chạy: mở `services.msc`, khởi động dịch vụ MySQL |
+| `eventqr-dev.p12` không tìm thấy | Chưa làm Bước 4, hoặc không chạy từ thư mục `backend` |
+| `Port 8443 was already in use` | Backend đang chạy ở cửa sổ khác, tắt cửa sổ đó |
+| App báo không kết nối được, hoặc "Đã có lỗi xảy ra" khi đăng nhập | Backend chưa chạy, thiếu `https` trong `SPRING_PROFILES_ACTIVE`, hoặc vừa tạo lại chứng chỉ mà chưa chạy lại `flutter run` |
+| Organizer không thấy sự kiện | ADMIN mở sửa sự kiện và chọn organizer đó |
+| Không hủy được vé | Đã quá hạn hủy của sự kiện, mặc định 72 giờ |
+
+### Khi kéo code mới về
+
+```powershell
+git pull
+cd event_ticket_app
+flutter pub get
+```
+
+Rồi chạy lại Bước 5 và Bước 6. **Máy đã có dữ liệu từ bản cũ**: làm thêm mục 2 trong [TRIEN_KHAI.md](TRIEN_KHAI.md), nếu không sự kiện và ảnh cũ sẽ không hiện.
+
+### Chạy test
+
+```powershell
+cd backend; .\mvnw.cmd test              # không cần MySQL
+cd ..\event_ticket_app; flutter test
+```
 
 ---
 
-### 🧪 Kịch Bản Kiểm Thử (Test Scenario Chi Tiết)
+## 📚 Tài Liệu Khác
 
-Để kiểm chứng toàn bộ luồng nghiệp vụ của hệ thống, bạn hãy thực hiện theo 6 bước sau:
-
-1. **Đăng nhập quyền Admin**: 
-   - Đăng nhập bằng tài khoản: `admin@gmail.com` / `admin123`.
-   - Vào mục **Admin Dashboard**: Xem danh sách người dùng, tạo mới một tài khoản với vai trò **ORGANIZER** (Ban tổ chức).
-2. **Đăng ký tài khoản Khách hàng (User)**:
-   - Đăng xuất tài khoản Admin, chọn "Đăng ký" tài khoản mới (Ví dụ: `user1@gmail.com` / `Passw0rd123`; mật khẩu tối thiểu 8 ký tự, có cả chữ và số).
-   - Vào tab **Hồ sơ (Profile)** để cập nhật thông tin cá nhân.
-3. **Lướt xem sự kiện & Đặt vé (Booking)**:
-   - Tại trang chủ **Events**, chọn một sự kiện bất kỳ (Ví dụ: Đêm nhạc Rock, Workshop Công nghệ).
-   - Bấm nút **Đặt vé ngay**.
-   - Chuyển sang tab **Vé của tôi (My Tickets)**: Bạn sẽ thấy vé vừa mua xuất hiện kèm một **Mã QR** định danh duy nhất.
-4. **Kiểm thử Quét mã QR vào cổng (Check-in)**:
-   - Đăng xuất và đăng nhập bằng tài khoản **ORGANIZER** đã tạo ở Bước 1.
-   - Bấm vào biểu tượng **Máy quét QR (Scanner)** để kích hoạt Camera.
-   - Hướng camera vào mã QR trên máy của Khách hàng: Màn hình lập tức hiển thị thông tin vé hợp lệ (Màu xanh lá) -> Bấm **Xác nhận Check-in**.
-5. **Kiểm thử Chống gian lận (Double Check-in Test)**:
-   - Dùng camera quét lại **chính mã QR vừa check-in xong**.
-   - Màn hình lập tức báo lỗi cảnh báo **Màu đỏ: "VÉ ĐÃ SỬ DỤNG"** kèm mốc thời gian đã vào cửa trước đó.
-6. **Xem lịch sử soát vé**:
-   - Vào tab **Lịch sử (History)** của Organizer để xem toàn bộ danh sách khách tham dự đã check-in thành công.
+- [TRIEN_KHAI.md](TRIEN_KHAI.md): nâng cấp DB cũ, production, build APK phát hành.
+- [KE_HOACH_BAO_MAT.md](KE_HOACH_BAO_MAT.md): thiết kế bảo mật và lý do.
+- [NGHIEM_THU_BAO_MAT.md](NGHIEM_THU_BAO_MAT.md): bằng chứng kiểm thử từng cơ chế.
 
 ---
 
